@@ -10,14 +10,27 @@ import Product from '../models/Product.js'; // Adjust path to your Product model
 // =====================================
 
 
+
 export const createOrder = async (req, res) => {
+
   const session = await mongoose.startSession();
 
   let customerCreated = false;
   let user;
   let order;
 
+  // Server-side checkout charge rules
+  const DELIVERY_BASE_CHARGE = 12;
+  const DELIVERY_DISCOUNT = 12;
+  const HANDLING_CHARGE = 2;
+
+  const deliveryCharge = Math.max(
+    0,
+    DELIVERY_BASE_CHARGE - DELIVERY_DISCOUNT
+  );
+
   try {
+
     await session.withTransaction(async () => {
 
       const {
@@ -83,6 +96,7 @@ export const createOrder = async (req, res) => {
       const productQuantities = new Map();
 
       for (const item of items) {
+
         const productId = String(item.productId);
 
         productQuantities.set(
@@ -90,6 +104,7 @@ export const createOrder = async (req, res) => {
           (productQuantities.get(productId) || 0) +
           Number(item.quantity)
         );
+
       }
 
       // 5. Check and deduct product stock
@@ -113,6 +128,7 @@ export const createOrder = async (req, res) => {
         );
 
         if (!product) {
+
           const existingProduct = await Product.findById(productId)
             .session(session);
 
@@ -129,18 +145,20 @@ export const createOrder = async (req, res) => {
         }
 
         productMap.set(productId, product);
+
       }
 
       // 6. Build order items using database product details
       const orderItems = items.map(item => {
+
         const product = productMap.get(String(item.productId));
 
-        if (
-          product.weight !== item.weight
-        ) {
+        if (product.weight !== item.weight) {
+
           const error = new Error(
             `Invalid product weight for ${product.name}.`
           );
+
           error.statusCode = 400;
           throw error;
         }
@@ -154,9 +172,10 @@ export const createOrder = async (req, res) => {
           oldPrice: product.oldPrice,
           quantity: Number(item.quantity)
         };
+
       });
 
-      // 7. Calculate subtotal using database prices
+      // 7. Calculate product subtotal using database prices
       const calculatedSubtotal = orderItems.reduce(
         (total, item) =>
           total + item.price * item.quantity,
@@ -167,14 +186,22 @@ export const createOrder = async (req, res) => {
         !Number.isFinite(Number(subtotal)) ||
         Number(subtotal) !== calculatedSubtotal
       ) {
+
         const error = new Error(
           'Product prices have changed. Please refresh your cart and try again.'
         );
+
         error.statusCode = 400;
         throw error;
       }
 
-      // 8. Find customer using MOBILE ONLY
+      // 8. Calculate final payable amount on backend
+      const calculatedTotalAmount =
+        calculatedSubtotal +
+        deliveryCharge +
+        HANDLING_CHARGE;
+
+      // 9. Find customer using MOBILE ONLY
       user = await UserDetails.findOne({
         phone: mobile
       }).session(session);
@@ -184,17 +211,21 @@ export const createOrder = async (req, res) => {
       if (user) {
 
         if (user.role !== 'CUSTOMER') {
+
           const error = new Error(
             'This mobile number cannot be used for customer checkout.'
           );
+
           error.statusCode = 409;
           throw error;
         }
 
         if (user.status !== 'ACTIVE') {
+
           const error = new Error(
             'Your customer account is inactive.'
           );
+
           error.statusCode = 403;
           throw error;
         }
@@ -209,7 +240,7 @@ export const createOrder = async (req, res) => {
 
       } else {
 
-        // 9. Generate unique customer ID
+        // 10. Generate unique customer ID
         const lastUser = await UserDetails.findOne({
           uniqueUserId: { $regex: /^NNDF\d+$/ }
         })
@@ -219,6 +250,7 @@ export const createOrder = async (req, res) => {
         let uniqueUserId = 'NNDF000001';
 
         if (lastUser?.uniqueUserId) {
+
           const lastNumber = parseInt(
             lastUser.uniqueUserId.replace('NNDF', ''),
             10
@@ -226,12 +258,13 @@ export const createOrder = async (req, res) => {
 
           uniqueUserId =
             `NNDF${String(lastNumber + 1).padStart(6, '0')}`;
+
         }
 
-        // 10. Generate password
+        // 11. Generate password
         const hashedPassword = await bcrypt.hash('12345', 10);
 
-        // 11. Create customer
+        // 12. Create customer
         const createdUsers = await UserDetails.create(
           [{
             name,
@@ -247,11 +280,13 @@ export const createOrder = async (req, res) => {
 
         user = createdUsers[0];
         customerCreated = true;
+
       }
 
-      // 12. Create order
+      // 13. Create order and save all price details
       const createdOrders = await Order.create(
         [{
+
           orderId: `NN${Date.now()}${Math.floor(Math.random() * 1000)}`,
 
           userId: user._id,
@@ -266,9 +301,23 @@ export const createOrder = async (req, res) => {
           },
 
           items: orderItems,
+
           subtotal: calculatedSubtotal,
+
+          deliveryBaseCharge: DELIVERY_BASE_CHARGE,
+
+          deliveryDiscount: DELIVERY_DISCOUNT,
+
+          deliveryCharge,
+
+          handlingCharge: HANDLING_CHARGE,
+
+          totalAmount: calculatedTotalAmount,
+
           paymentMethod,
+
           status: 'Confirmed'
+
         }],
         { session }
       );
@@ -279,19 +328,29 @@ export const createOrder = async (req, res) => {
 
     // Transaction committed successfully
 
-    // 13. Send welcome email after successful order
-    if (customerCreated && emailIsValid(order.customer.email)) {
+    // 14. Send welcome email after successful order
+    if (
+      customerCreated &&
+      emailIsValid(order.customer.email)
+    ) {
+
       try {
+
         await sendSignupCreatedEmail({
           name: user.name,
           email: order.customer.email,
           uniqueUserId: user.uniqueUserId
         });
+
       } catch (emailError) {
+
         console.error('Welcome email failed:', emailError);
+
       }
+
     }
 
+    // 15. Customer response
     const customerDetails = {
       _id: user._id,
       uniqueUserId: user.uniqueUserId,
@@ -304,13 +363,20 @@ export const createOrder = async (req, res) => {
       city: order.customer.city,
       pincode: order.customer.pincode
     };
-    // 14. Success response
+
+    // 16. Success response
     return res.status(201).json({
+
       success: true,
+
       message: 'Order placed successfully. Stock updated.',
+
       customerCreated,
+
       customer: customerDetails,
+
       order
+
     });
 
   } catch (error) {
@@ -318,30 +384,43 @@ export const createOrder = async (req, res) => {
     console.error('Create order error:', error);
 
     if (error.code === 11000) {
+
       const duplicateField = Object.keys(
         error.keyPattern || {}
       )[0];
 
       return res.status(409).json({
+
         success: false,
+
         message: duplicateField === 'email'
           ? 'Email duplicate index exists. Please check your database indexes.'
           : 'Customer mobile number already exists. Please try again.',
+
         field: duplicateField || 'unknown'
+
       });
+
     }
 
     return res.status(error.statusCode || 500).json({
+
       success: false,
+
       message: error.statusCode
         ? error.message
         : 'Unable to create your order.'
+
     });
 
   } finally {
+
     await session.endSession();
+
   }
+
 };
+
 
 // Helper: validate optional email
 const emailIsValid = (email) =>

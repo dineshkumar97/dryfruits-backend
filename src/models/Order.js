@@ -35,6 +35,7 @@ const orderItemSchema = new mongoose.Schema({
 }, { _id: false });
 
 const orderSchema = new mongoose.Schema({
+
   orderId: {
     type: String,
     unique: true
@@ -61,7 +62,43 @@ const orderSchema = new mongoose.Schema({
     required: true
   },
 
+  // Product subtotal after product discounts
   subtotal: {
+    type: Number,
+    required: true,
+    min: 0
+  },
+
+  // Original delivery fee before discount
+  deliveryBaseCharge: {
+    type: Number,
+    default: 12,
+    min: 0
+  },
+
+  // Delivery discount
+  deliveryDiscount: {
+    type: Number,
+    default: 12,
+    min: 0
+  },
+
+  // Actual delivery amount customer pays
+  deliveryCharge: {
+    type: Number,
+    default: 0,
+    min: 0
+  },
+
+  // Handling charge
+  handlingCharge: {
+    type: Number,
+    default: 2,
+    min: 0
+  },
+
+  // Final payable amount including all charges
+  totalAmount: {
     type: Number,
     required: true,
     min: 0
