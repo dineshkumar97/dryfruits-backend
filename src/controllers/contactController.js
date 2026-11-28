@@ -2,11 +2,6 @@
 import mongoose from "mongoose";
 import Contact from "../models/Contact.js";
 
-import {
-  sendContactReplyEmail,
-  sendContactConfirmationEmail
-} from "../services/emailService.js";
-
 // ========================================
 // CUSTOMER: CREATE CONTACT ENQUIRY
 // ========================================
@@ -25,7 +20,7 @@ export const createContact = async (req, res, next) => {
       !fullName?.trim() ||
       !mobile?.trim() ||
       !email?.trim() ||
-      !subject?.trim() ||
+      // !subject?.trim() ||
       !message?.trim()
     ) {
       return res.status(400).json({
@@ -34,9 +29,23 @@ export const createContact = async (req, res, next) => {
       });
     }
 
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (
+      fullName.trim().length < 3 ||
+      fullName.trim().length > 100 ||
+      // subject.trim().length < 3 ||
+      // subject.trim().length > 150 ||
+      message.trim().length < 10 ||
+      message.trim().length > 2000
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Please check the enquiry field lengths"
+      });
+    }
 
-    if (!emailRegex.test(email.trim())) {
+    const normalizedEmail = email.trim().toLowerCase();
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
       return res.status(400).json({
         success: false,
         message: "Please enter a valid email address"
@@ -53,33 +62,14 @@ export const createContact = async (req, res, next) => {
     }
 
     const contact = await Contact.create({
+      userId: req.user._id,
       fullName: fullName.trim(),
       mobile: normalizedMobile,
-      email: email.trim().toLowerCase(),
+      email: normalizedEmail,
       subject: subject.trim(),
       message: message.trim(),
       status: "NEW"
     });
-
-    // Optional customer confirmation email
-    let emailSent = false;
-
-    try {
-      await sendContactConfirmationEmail({
-        name: contact.fullName,
-        email: contact.email,
-        subject: contact.subject,
-        message: contact.message,
-        createdAt: contact.createdAt
-      });
-
-      emailSent = true;
-    } catch (emailError) {
-      console.error(
-        "Contact confirmation email error:",
-        emailError
-      );
-    }
 
     return res.status(201).json({
       success: true,
@@ -87,9 +77,146 @@ export const createContact = async (req, res, next) => {
       data: {
         contactId: contact._id,
         status: contact.status,
-        createdAt: contact.createdAt,
-        emailSent
+        createdAt: contact.createdAt
       }
+    });
+
+  } catch (error) {
+    next(error);
+  }
+};
+
+
+// ========================================
+// CUSTOMER: GET MY ENQUIRIES
+// ========================================
+
+export const getMyContacts = async (req, res, next) => {
+  try {
+    const contacts = await Contact.find({
+      userId: req.user._id
+    })
+      .sort({ updatedAt: -1 })
+      .lean();
+
+    return res.status(200).json({
+      success: true,
+      message: "Your enquiries fetched successfully",
+      data: contacts
+    });
+
+  } catch (error) {
+    next(error);
+  }
+};
+
+
+// ========================================
+// CUSTOMER: GET MY ENQUIRY BY ID
+// ========================================
+
+export const getMyContactById = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid enquiry ID"
+      });
+    }
+
+    const contact = await Contact.findOne({
+      _id: id,
+      userId: req.user._id
+    });
+
+    if (!contact) {
+      return res.status(404).json({
+        success: false,
+        message: "Enquiry not found"
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: contact
+    });
+
+  } catch (error) {
+    next(error);
+  }
+};
+
+
+// ========================================
+// CUSTOMER: REPLY TO ENQUIRY
+// ========================================
+
+export const customerContactReply = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const { replyMessage } = req.body;
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid enquiry ID"
+      });
+    }
+
+    if (!replyMessage?.trim()) {
+      return res.status(400).json({
+        success: false,
+        message: "Reply message is required"
+      });
+    }
+
+    if (replyMessage.trim().length > 5000) {
+      return res.status(400).json({
+        success: false,
+        message: "Reply cannot exceed 5000 characters"
+      });
+    }
+
+    const contact = await Contact.findOne({
+      _id: id,
+      userId: req.user._id
+    });
+
+    if (!contact) {
+      return res.status(404).json({
+        success: false,
+        message: "Enquiry not found"
+      });
+    }
+
+    if (contact.status === "CLOSED") {
+      return res.status(400).json({
+        success: false,
+        message: "This enquiry is closed. Please create a new enquiry."
+      });
+    }
+
+    const replyDate = new Date();
+
+    contact.replies.push({
+      sender: "CUSTOMER",
+      message: replyMessage.trim(),
+      senderName: req.user.name || contact.fullName,
+      senderEmail: req.user.email || contact.email,
+      sentAt: replyDate
+    });
+
+    contact.status = "CUSTOMER_REPLIED";
+    contact.lastReplyAt = replyDate;
+
+    await contact.save();
+
+    return res.status(200).json({
+      success: true,
+      message: "Your reply has been submitted successfully.",
+      data: contact
     });
 
   } catch (error) {
@@ -217,7 +344,7 @@ export const getContactById = async (req, res, next) => {
 
 
 // ========================================
-// ADMIN: UPDATE CONTACT ENQUIRY STATUS
+// ADMIN: UPDATE CONTACT STATUS
 // ========================================
 
 export const updateContactStatus = async (req, res, next) => {
@@ -265,7 +392,7 @@ export const updateContactStatus = async (req, res, next) => {
 
     return res.status(200).json({
       success: true,
-      message: "Contact enquiry status updated successfully",
+      message: "Enquiry status updated successfully",
       data: contact
     });
 
@@ -276,7 +403,7 @@ export const updateContactStatus = async (req, res, next) => {
 
 
 // ========================================
-// ADMIN: SEND CONTACT REPLY EMAIL
+// ADMIN: REPLY TO CUSTOMER
 // ========================================
 
 export const sendContactReply = async (req, res, next) => {
@@ -301,7 +428,7 @@ export const sendContactReply = async (req, res, next) => {
     if (replyMessage.trim().length > 5000) {
       return res.status(400).json({
         success: false,
-        message: "Reply message cannot exceed 5000 characters"
+        message: "Reply cannot exceed 5000 characters"
       });
     }
 
@@ -314,22 +441,20 @@ export const sendContactReply = async (req, res, next) => {
       });
     }
 
-    // Send email
-    await sendContactReplyEmail({
-      name: contact.fullName,
-      email: contact.email,
-      subject: contact.subject,
-      replyMessage: replyMessage.trim()
-    });
+    if (contact.status === "CLOSED") {
+      return res.status(400).json({
+        success: false,
+        message: "This enquiry is closed."
+      });
+    }
 
-    // Save admin reply
     const replyDate = new Date();
 
     contact.replies.push({
       sender: "ADMIN",
       message: replyMessage.trim(),
-      senderName: req.user?.name || "Admin",
-      senderEmail: req.user?.email || "",
+      senderName: req.user.name || "Admin",
+      senderEmail: req.user.email || "",
       sentAt: replyDate
     });
 
@@ -340,81 +465,11 @@ export const sendContactReply = async (req, res, next) => {
 
     return res.status(200).json({
       success: true,
-      message: "Reply sent successfully",
+      message: "Reply submitted successfully.",
       data: contact
     });
 
   } catch (error) {
-    console.error("Send contact reply error:", error);
-
-    return res.status(500).json({
-      success: false,
-      message: "Unable to send contact reply. Please try again."
-    });
+    next(error);
   }
-};
-
-
-// ========================================
-// SYSTEM: SAVE CUSTOMER EMAIL REPLY
-// ========================================
-// Call this only after the incoming email has
-// been verified and matched to the correct enquiry.
-// Do NOT expose this as a public customer API.
-
-export const saveCustomerEmailReply = async ({
-  contactId,
-  senderEmail,
-  senderName,
-  message,
-  gmailMessageId
-}) => {
-
-  const contact = await Contact.findById(contactId);
-
-  if (!contact) {
-    throw new Error("Contact enquiry not found");
-  }
-
-  const normalizedSenderEmail = senderEmail
-    ?.trim()
-    .toLowerCase();
-
-  // Verify the sender matches the original customer
-  if (normalizedSenderEmail !== contact.email.toLowerCase()) {
-    throw new Error("Customer email does not match enquiry");
-  }
-
-  if (!message?.trim()) {
-    throw new Error("Customer reply message is empty");
-  }
-
-  // Avoid saving the same Gmail message twice
-  if (gmailMessageId) {
-    const duplicateReply = contact.replies.some(
-      reply => reply.gmailMessageId === gmailMessageId
-    );
-
-    if (duplicateReply) {
-      return contact;
-    }
-  }
-
-  const replyDate = new Date();
-
-  contact.replies.push({
-    sender: "CUSTOMER",
-    message: message.trim(),
-    senderName: senderName || contact.fullName,
-    senderEmail: normalizedSenderEmail,
-    sentAt: replyDate,
-    gmailMessageId: gmailMessageId || ""
-  });
-
-  contact.status = "CUSTOMER_REPLIED";
-  contact.lastReplyAt = replyDate;
-
-  await contact.save();
-
-  return contact;
 };

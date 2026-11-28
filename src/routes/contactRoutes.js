@@ -3,6 +3,9 @@ import express from "express";
 
 import {
   createContact,
+  getMyContacts,
+  getMyContactById,
+  customerContactReply,
   getAllContacts,
   getContactById,
   updateContactStatus,
@@ -15,10 +18,36 @@ import verifyToken, {
 
 const router = express.Router();
 
-// Customer: Create enquiry
-router.post("/", createContact);
+// CUSTOMER ROUTES
+router.post(
+  "/",
+  verifyToken,
+  authorizeRoles("CUSTOMER"),
+  createContact
+);
 
-// Admin: Get all enquiries
+router.get(
+  "/my-enquiries",
+  verifyToken,
+  authorizeRoles("CUSTOMER"),
+  getMyContacts
+);
+
+router.get(
+  "/my-enquiries/:id",
+  verifyToken,
+  authorizeRoles("CUSTOMER"),
+  getMyContactById
+);
+
+router.post(
+  "/:id/customer-reply",
+  verifyToken,
+  authorizeRoles("CUSTOMER"),
+  customerContactReply
+);
+
+// ADMIN ROUTES
 router.get(
   "/",
   verifyToken,
@@ -26,7 +55,6 @@ router.get(
   getAllContacts
 );
 
-// Admin: Get enquiry details
 router.get(
   "/:id",
   verifyToken,
@@ -34,7 +62,6 @@ router.get(
   getContactById
 );
 
-// Admin: Update status
 router.patch(
   "/:id/status",
   verifyToken,
@@ -42,7 +69,6 @@ router.patch(
   updateContactStatus
 );
 
-// Admin: Send reply
 router.post(
   "/:id/reply",
   verifyToken,
