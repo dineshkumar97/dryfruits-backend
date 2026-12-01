@@ -10,58 +10,55 @@ import {
     deleteProduct
 } from "../controllers/productController.js";
 
+import verifyToken, {
+    authorizeRoles
+} from "../middleware/verifyToken.js";
 
 const router = express.Router();
 
 // =====================================
-// CUSTOMER - GET ACTIVE PRODUCTS
+// CUSTOMER ROUTES
 // =====================================
-router.get(
-    "/",
-    getProducts
-);
+
+router.get("/", getProducts);
 
 // =====================================
-// ADMIN - GET ALL PRODUCTS
+// ADMIN ROUTES
 // =====================================
+
 router.get(
     "/admin",
+    verifyToken,
+    authorizeRoles("ADMIN"),
     getAdminProducts
 );
 
-// =====================================
-// CUSTOMER - GET SINGLE PRODUCT
-// =====================================
-router.get(
-    "/:id",
-    getProductById
-);
-
-// =====================================
-// ADMIN - CREATE PRODUCT
-// =====================================
 router.post(
     "/",
-   
+    verifyToken,
+    authorizeRoles("ADMIN"),
     createProduct
 );
 
-// =====================================
-// ADMIN - UPDATE PRODUCT
-// =====================================
 router.put(
     "/:id",
-   
+    verifyToken,
+    authorizeRoles("ADMIN"),
     updateProduct
 );
 
-// =====================================
-// ADMIN - DELETE PRODUCT
-// =====================================
 router.delete(
     "/:id",
-   
+    verifyToken,
+    authorizeRoles("ADMIN"),
     deleteProduct
 );
+
+// =====================================
+// CUSTOMER - SINGLE PRODUCT
+// Keep this route LAST
+// =====================================
+
+router.get("/:id", getProductById);
 
 export default router;

@@ -6,9 +6,9 @@ import {
   getMyOrders,
   updateOrderStatus,
   getOrderById,
-
+  getRegisteredCustomers,
+  getAdminReports
 } from '../controllers/orderController.js';
-
 import verifyToken, {
   authorizeRoles
 } from '../middleware/verifyToken.js';
@@ -18,18 +18,41 @@ const router = express.Router();
 router.post('/', createOrder);
 
 // Admin: Get all orders
-router.get('/admin',getOrders);
+router.get(
+  '/admin',
+  verifyToken,
+  authorizeRoles('ADMIN'),
+  getOrders
+);
 
-// Customer: Get logged-in customer's orders
-router.get('/my-orders',verifyToken, getMyOrders);
+// Admin: Get reports
+router.get(
+  '/admin/reports',
+  verifyToken,
+  authorizeRoles('ADMIN'),
+  getAdminReports
+);
+
+// Admin: Registered customers
+router.get(
+  '/admin/registered-customers',
+  verifyToken,
+  authorizeRoles('ADMIN'),
+  getRegisteredCustomers
+);
+
+// Customer: Get logged-in customer orders
+router.get('/my-orders', verifyToken, getMyOrders);
 
 // Admin: Update order status
 router.put(
   '/:orderId/status',
+  verifyToken,
+  authorizeRoles('ADMIN'),
   updateOrderStatus
 );
 
-// Customer: View order using order ID and mobile verification
-router.get('/:orderId',verifyToken, getOrderById);
+// View single order
+router.get('/:orderId', verifyToken, getOrderById);
 
 export default router;

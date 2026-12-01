@@ -1,130 +1,206 @@
 
 import mongoose from 'mongoose';
 
-const orderItemSchema = new mongoose.Schema({
-  productId: {
-    type: String,
-    required: true
-  },
-  name: {
-    type: String,
-    required: true
-  },
-  image: {
-    type: String,
-    default: ''
-  },
-  weight: {
-    type: String,
-    required: true
-  },
-  price: {
-    type: Number,
-    required: true,
-    min: 0
-  },
-  oldPrice: {
-    type: Number,
-    default: 0
-  },
-  quantity: {
-    type: Number,
-    required: true,
-    min: 1
-  }
+// Packaging batch allocation for each sold product
+const batchAllocationSchema = new mongoose.Schema({
+    batchId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'PackagingBatch',
+        required: true
+    },
+
+    batchNumber: {
+        type: String,
+        required: true
+    },
+
+    quantity: {
+        type: Number,
+        required: true,
+        min: 1
+    }
 }, { _id: false });
 
+// Order item schema
+const orderItemSchema = new mongoose.Schema({
+    productId: {
+        type: String,
+        required: true
+    },
+
+    name: {
+        type: String,
+        required: true
+    },
+
+    image: {
+        type: String,
+        default: ''
+    },
+
+    weight: {
+        type: String,
+        required: true
+    },
+
+    price: {
+        type: Number,
+        required: true,
+        min: 0
+    },
+
+    oldPrice: {
+        type: Number,
+        default: 0
+    },
+
+    quantity: {
+        type: Number,
+        required: true,
+        min: 1
+    },
+
+    // Exact packaging batches used for this order item
+    batchAllocations: {
+        type: [batchAllocationSchema],
+        default: []
+    }
+
+}, { _id: false });
+
+// Main order schema
 const orderSchema = new mongoose.Schema({
 
-  orderId: {
-    type: String,
-    unique: true
-  },
+    orderId: {
+        type: String,
+        unique: true
+    },
 
-  // Customer reference
-  userId: {
-    type: mongoose.Schema.Types.ObjectId,
-    ref: 'User',
-    required: true
-  },
+    userId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'User',
+        required: true
+    },
 
-  customer: {
-    name: { type: String, required: true },
-    mobile: { type: String, required: true },
-    email: { type: String, default: '' },
-    address: { type: String, required: true },
-    city: { type: String, required: true },
-    pincode: { type: String, required: true }
-  },
+    customer: {
+        uniqueUserId: {
+            type: String
+        },
 
-  items: {
-    type: [orderItemSchema],
-    required: true
-  },
+        name: {
+            type: String,
+            required: true
+        },
 
-  // Product subtotal after product discounts
-  subtotal: {
-    type: Number,
-    required: true,
-    min: 0
-  },
+        mobile: {
+            type: String,
+            required: true
+        },
 
-  // Original delivery fee before discount
-  deliveryBaseCharge: {
-    type: Number,
-    default: 12,
-    min: 0
-  },
+        email: {
+            type: String,
+            default: ''
+        },
 
-  // Delivery discount
-  deliveryDiscount: {
-    type: Number,
-    default: 12,
-    min: 0
-  },
+        address: {
+            type: String,
+            required: true
+        },
 
-  // Actual delivery amount customer pays
-  deliveryCharge: {
-    type: Number,
-    default: 0,
-    min: 0
-  },
+        city: {
+            type: String,
+            required: true
+        },
 
-  // Handling charge
-  handlingCharge: {
-    type: Number,
-    default: 2,
-    min: 0
-  },
+        pincode: {
+            type: String,
+            required: true
+        },
 
-  // Final payable amount including all charges
-  totalAmount: {
-    type: Number,
-    required: true,
-    min: 0
-  },
+        deliveryPhone: {
+            type: String,
+            required: true,
+            match: /^[6-9][0-9]{9}$/
+        },
 
-  paymentMethod: {
-    type: String,
-    enum: ['COD', 'ONLINE'],
-    required: true
-  },
+        deliveryPersonName: {
+            type: String,
+            required: true,
+            trim: true,
+            minlength: 3
+        },
 
-  status: {
-    type: String,
-    enum: [
-      'Confirmed',
-      'Processing',
-      'Shipped',
-      'Out for Delivery',
-      'Delivered',
-      'Cancelled'
-    ],
-    default: 'Confirmed'
-  }
+        deliveryPersonEmail: {
+            type: String,
+            default: '',
+            trim: true,
+            lowercase: true,
+            match: /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+        }
+    },
+
+    items: {
+        type: [orderItemSchema],
+        required: true
+    },
+
+    subtotal: {
+        type: Number,
+        required: true,
+        min: 0
+    },
+
+    deliveryBaseCharge: {
+        type: Number,
+        default: 12,
+        min: 0
+    },
+
+    deliveryDiscount: {
+        type: Number,
+        default: 12,
+        min: 0
+    },
+
+    deliveryCharge: {
+        type: Number,
+        default: 0,
+        min: 0
+    },
+
+    handlingCharge: {
+        type: Number,
+        default: 2,
+        min: 0
+    },
+
+    totalAmount: {
+        type: Number,
+        required: true,
+        min: 0
+    },
+
+    paymentMethod: {
+        type: String,
+        enum: ['COD', 'ONLINE'],
+        required: true
+    },
+
+    status: {
+        type: String,
+        enum: [
+            'Confirmed',
+            'Processing',
+            'Shipped',
+            'Out for Delivery',
+            'Delivered',
+            'Cancelled'
+        ],
+        default: 'Confirmed'
+    }
 
 }, {
-  timestamps: true
+    timestamps: true
 });
 
 const Order = mongoose.model('Order', orderSchema);

@@ -2,37 +2,264 @@
 import Order from '../models/Order.js';
 import bcrypt from 'bcryptjs';
 import UserDetails from '../models/userDetailsModel.js';
-import { sendSignupCreatedEmail } from "../services/emailService.js";
 import mongoose from 'mongoose';
-import Product from '../models/Product.js'; // Adjust path to your Product model
+import Product from '../models/Product.js';
+import PackagingBatch from '../models/PackagingBatch.js';
+
+// =====================================
+// CONSTANTS
+// =====================================
+
+const DELIVERY_BASE_CHARGE = 12;
+const DELIVERY_DISCOUNT = 12;
+const HANDLING_CHARGE = 2;
+
+const DELIVERY_CHARGE = Math.max(
+  0,
+  DELIVERY_BASE_CHARGE - DELIVERY_DISCOUNT
+);
+
+const ALLOWED_ORDER_STATUSES = [
+  'Confirmed',
+  'Processing',
+  'Shipped',
+  'Out for Delivery',
+  'Delivered',
+  'Cancelled'
+];
+
+// =====================================
+// HELPER: EMAIL VALIDATION
+// =====================================
+
+const emailIsValid = (email) =>
+  typeof email === 'string' &&
+  /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+
+// =====================================
+// HELPER: FIFO PACKAGING BATCH ALLOCATION
+// =====================================
+
+const allocatePackagingBatches = async ({
+  product,
+  quantity,
+  session
+}) => {
+  let remainingQuantity = quantity;
+
+  const allocations = [];
+
+  const batches = await PackagingBatch.find({
+    productId: product._id,
+    weight: product.weight,
+    remainingPacks: { $gt: 0 }
+  })
+    .sort({
+      packagingDate: 1,
+      createdAt: 1,
+      _id: 1
+    })
+    .session(session);
+
+  for (const batch of batches) {
+    if (remainingQuantity <= 0) {
+      break;
+    }
+
+    const available = Number(batch.remainingPacks);
+
+    const packsToDeduct = Math.min(
+      available,
+      remainingQuantity
+    );
+
+    const result = await PackagingBatch.updateOne(
+      {
+        _id: batch._id,
+        remainingPacks: { $gte: packsToDeduct }
+      },
+      {
+        $inc: {
+          remainingPacks: -packsToDeduct
+        }
+      },
+      { session }
+    );
+
+    if (result.modifiedCount !== 1) {
+      const error = new Error(
+        'Packaging stock changed. Please try checkout again.'
+      );
+
+      error.statusCode = 409;
+      throw error;
+    }
+
+    allocations.push({
+      batchId: batch._id,
+      batchNumber: batch.batchNumber,
+      quantity: packsToDeduct
+    });
+
+    remainingQuantity -= packsToDeduct;
+  }
+
+  if (remainingQuantity > 0) {
+    const error = new Error(
+      `Insufficient packaging batch stock for ${product.name} (${product.weight}).`
+    );
+
+    error.statusCode = 400;
+    throw error;
+  }
+
+  return allocations;
+};
+
+// =====================================
+// HELPER: RESTORE ORDER STOCK
+// =====================================
+
+const restoreOrderStock = async (order, session) => {
+  for (const item of order.items) {
+    const allocations = item.batchAllocations || [];
+
+    const allocatedQuantity = allocations.reduce(
+      (total, allocation) =>
+        total + Number(allocation.quantity || 0),
+      0
+    );
+
+    // Legacy orders cannot be restored automatically
+    if (
+      allocations.length === 0 ||
+      allocatedQuantity !== Number(item.quantity)
+    ) {
+      const error = new Error(
+        `Missing or incomplete packaging batch history for ${item.name}. Manual reconciliation is required.`
+      );
+
+      error.statusCode = 409;
+      throw error;
+    }
+
+    if (!mongoose.isValidObjectId(item.productId)) {
+      const error = new Error(
+        `Invalid product reference for ${item.name}.`
+      );
+
+      error.statusCode = 409;
+      throw error;
+    }
+
+    // Restore exact batch quantities
+    for (const allocation of allocations) {
+      const quantity = Number(allocation.quantity);
+
+      if (
+        !mongoose.isValidObjectId(allocation.batchId) ||
+        !Number.isInteger(quantity) ||
+        quantity < 1
+      ) {
+        const error = new Error(
+          `Invalid batch allocation for ${item.name}.`
+        );
+
+        error.statusCode = 409;
+        throw error;
+      }
+
+      const batch = await PackagingBatch.findOne({
+        _id: allocation.batchId,
+        productId: item.productId
+      }).session(session);
+
+      if (!batch) {
+        const error = new Error(
+          `Packaging batch ${allocation.batchNumber} was not found.`
+        );
+
+        error.statusCode = 409;
+        throw error;
+      }
+
+      const maximumRemaining =
+        Number(batch.numberOfPacks) -
+        Number(batch.returnedPacks || 0);
+
+      const newRemaining =
+        Number(batch.remainingPacks) + quantity;
+
+      if (newRemaining > maximumRemaining) {
+        const error = new Error(
+          `Cannot restore stock to batch ${batch.batchNumber}. Please check the batch history.`
+        );
+
+        error.statusCode = 409;
+        throw error;
+      }
+
+      const result = await PackagingBatch.updateOne(
+        {
+          _id: batch._id,
+          remainingPacks: batch.remainingPacks
+        },
+        {
+          $inc: {
+            remainingPacks: quantity
+          }
+        },
+        { session }
+      );
+
+      if (result.modifiedCount !== 1) {
+        const error = new Error(
+          `Batch ${batch.batchNumber} changed during restoration. Please retry.`
+        );
+
+        error.statusCode = 409;
+        throw error;
+      }
+    }
+
+    // Restore finished product stock
+    const product = await Product.findByIdAndUpdate(
+      item.productId,
+      {
+        $inc: {
+          stock: Number(item.quantity)
+        }
+      },
+      {
+        new: true,
+        session
+      }
+    );
+
+    if (!product) {
+      const error = new Error(
+        `Product ${item.name} was not found.`
+      );
+
+      error.statusCode = 409;
+      throw error;
+    }
+  }
+};
+
 // =====================================
 // CREATE CUSTOMER ORDER
 // =====================================
 
-
-
 export const createOrder = async (req, res) => {
-
   const session = await mongoose.startSession();
 
   let customerCreated = false;
   let user;
   let order;
 
-  // Server-side checkout charge rules
-  const DELIVERY_BASE_CHARGE = 12;
-  const DELIVERY_DISCOUNT = 12;
-  const HANDLING_CHARGE = 2;
-
-  const deliveryCharge = Math.max(
-    0,
-    DELIVERY_BASE_CHARGE - DELIVERY_DISCOUNT
-  );
-
   try {
-
     await session.withTransaction(async () => {
-
       const {
         customer,
         items,
@@ -49,17 +276,33 @@ export const createOrder = async (req, res) => {
       const city = customer?.city?.trim();
       const pincode = customer?.pincode?.trim();
 
+      const deliveryPersonName =
+        customer?.deliveryPersonName?.trim();
+
+      const deliveryPersonEmail =
+        customer?.deliveryPersonEmail?.trim().toLowerCase();
+
+      const deliveryPhone =
+        customer?.deliveryPhone?.trim();
+
       if (
         !name ||
         !mobile ||
         !/^[6-9][0-9]{9}$/.test(mobile) ||
         !address ||
         !city ||
-        !/^[0-9]{6}$/.test(pincode)
+        !/^[0-9]{6}$/.test(pincode) ||
+        !deliveryPersonName ||
+        deliveryPersonName.length < 3 ||
+        !deliveryPersonEmail ||
+        !emailIsValid(deliveryPersonEmail) ||
+        !deliveryPhone ||
+        !/^[6-9][0-9]{9}$/.test(deliveryPhone)
       ) {
         const error = new Error(
           'Please provide valid customer and delivery details.'
         );
+
         error.statusCode = 400;
         throw error;
       }
@@ -69,17 +312,18 @@ export const createOrder = async (req, res) => {
         const error = new Error(
           'Order must contain at least one product.'
         );
+
         error.statusCode = 400;
         throw error;
       }
 
       if (!['COD', 'ONLINE'].includes(paymentMethod)) {
         const error = new Error('Invalid payment method.');
+
         error.statusCode = 400;
         throw error;
       }
 
-      // 3. Validate item structure
       const invalidItems = items.some(item =>
         !mongoose.isValidObjectId(item.productId) ||
         !Number.isInteger(Number(item.quantity)) ||
@@ -87,31 +331,31 @@ export const createOrder = async (req, res) => {
       );
 
       if (invalidItems) {
-        const error = new Error('Invalid product or quantity.');
+        const error = new Error(
+          'Invalid product or quantity.'
+        );
+
         error.statusCode = 400;
         throw error;
       }
 
-      // 4. Combine quantities for duplicate product IDs
+      // 3. Combine duplicate product quantities
       const productQuantities = new Map();
 
       for (const item of items) {
-
         const productId = String(item.productId);
 
         productQuantities.set(
           productId,
           (productQuantities.get(productId) || 0) +
-          Number(item.quantity)
+            Number(item.quantity)
         );
-
       }
 
-      // 5. Check and deduct product stock
+      // 4. Deduct product stock
       const productMap = new Map();
 
       for (const [productId, quantity] of productQuantities) {
-
         const product = await Product.findOneAndUpdate(
           {
             _id: productId,
@@ -119,7 +363,9 @@ export const createOrder = async (req, res) => {
             stock: { $gte: quantity }
           },
           {
-            $inc: { stock: -quantity }
+            $inc: {
+              stock: -quantity
+            }
           },
           {
             new: true,
@@ -128,16 +374,16 @@ export const createOrder = async (req, res) => {
         );
 
         if (!product) {
-
-          const existingProduct = await Product.findById(productId)
-            .session(session);
+          const existingProduct = await Product.findById(
+            productId
+          ).session(session);
 
           const error = new Error(
             !existingProduct
               ? 'One of the products was not found.'
               : !existingProduct.active
                 ? `${existingProduct.name} is currently unavailable.`
-                : `Insufficient stock for ${existingProduct.name} (${existingProduct.weight}). Available stock: ${existingProduct.stock}.`
+                : `Insufficient stock for ${existingProduct.name}. Available stock: ${existingProduct.stock}.`
           );
 
           error.statusCode = 400;
@@ -145,16 +391,17 @@ export const createOrder = async (req, res) => {
         }
 
         productMap.set(productId, product);
-
       }
 
-      // 6. Build order items using database product details
-      const orderItems = items.map(item => {
+      // 5. Allocate packaging batches FIFO
+      const orderItems = [];
 
-        const product = productMap.get(String(item.productId));
+      for (const item of items) {
+        const product = productMap.get(
+          String(item.productId)
+        );
 
         if (product.weight !== item.weight) {
-
           const error = new Error(
             `Invalid product weight for ${product.name}.`
           );
@@ -163,19 +410,28 @@ export const createOrder = async (req, res) => {
           throw error;
         }
 
-        return {
+        const quantity = Number(item.quantity);
+
+        const batchAllocations =
+          await allocatePackagingBatches({
+            product,
+            quantity,
+            session
+          });
+
+        orderItems.push({
           productId: String(product._id),
           name: product.name,
           image: product.image || '',
           weight: product.weight,
           price: product.price,
           oldPrice: product.oldPrice,
-          quantity: Number(item.quantity)
-        };
+          quantity,
+          batchAllocations
+        });
+      }
 
-      });
-
-      // 7. Calculate product subtotal using database prices
+      // 6. Calculate subtotal
       const calculatedSubtotal = orderItems.reduce(
         (total, item) =>
           total + item.price * item.quantity,
@@ -186,22 +442,21 @@ export const createOrder = async (req, res) => {
         !Number.isFinite(Number(subtotal)) ||
         Number(subtotal) !== calculatedSubtotal
       ) {
-
         const error = new Error(
-          'Product prices have changed. Please refresh your cart and try again.'
+          'Product prices have changed. Please refresh your cart.'
         );
 
         error.statusCode = 400;
         throw error;
       }
 
-      // 8. Calculate final payable amount on backend
+      // 7. Calculate total
       const calculatedTotalAmount =
         calculatedSubtotal +
-        deliveryCharge +
+        DELIVERY_CHARGE +
         HANDLING_CHARGE;
 
-      // 9. Find customer using MOBILE ONLY
+      // 8. Find existing customer
       user = await UserDetails.findOne({
         phone: mobile
       }).session(session);
@@ -209,9 +464,7 @@ export const createOrder = async (req, res) => {
       customerCreated = false;
 
       if (user) {
-
         if (user.role !== 'CUSTOMER') {
-
           const error = new Error(
             'This mobile number cannot be used for customer checkout.'
           );
@@ -221,7 +474,6 @@ export const createOrder = async (req, res) => {
         }
 
         if (user.status !== 'ACTIVE') {
-
           const error = new Error(
             'Your customer account is inactive.'
           );
@@ -239,8 +491,7 @@ export const createOrder = async (req, res) => {
         await user.save({ session });
 
       } else {
-
-        // 10. Generate unique customer ID
+        // 9. Generate unique customer ID
         const lastUser = await UserDetails.findOne({
           uniqueUserId: { $regex: /^NNDF\d+$/ }
         })
@@ -250,7 +501,6 @@ export const createOrder = async (req, res) => {
         let uniqueUserId = 'NNDF000001';
 
         if (lastUser?.uniqueUserId) {
-
           const lastNumber = parseInt(
             lastUser.uniqueUserId.replace('NNDF', ''),
             10
@@ -258,13 +508,14 @@ export const createOrder = async (req, res) => {
 
           uniqueUserId =
             `NNDF${String(lastNumber + 1).padStart(6, '0')}`;
-
         }
 
-        // 11. Generate password
-        const hashedPassword = await bcrypt.hash('12345', 10);
+        const hashedPassword = await bcrypt.hash(
+          '12345',
+          10
+        );
 
-        // 12. Create customer
+        // 10. Create customer
         const createdUsers = await UserDetails.create(
           [{
             name,
@@ -280,22 +531,24 @@ export const createOrder = async (req, res) => {
 
         user = createdUsers[0];
         customerCreated = true;
-
       }
 
-      // 13. Create order and save all price details
+      // 11. Create order
       const createdOrders = await Order.create(
         [{
-
-          orderId: `NN${Date.now()}${Math.floor(Math.random() * 1000)}`,
+          orderId: `RS${Date.now()}${Math.floor(Math.random() * 1000)}`,
 
           userId: user._id,
 
           customer: {
+            uniqueUserId: user.uniqueUserId,
             name,
             mobile,
             email,
             address,
+            deliveryPersonName,
+            deliveryPersonEmail,
+            deliveryPhone,
             city,
             pincode
           },
@@ -303,54 +556,22 @@ export const createOrder = async (req, res) => {
           items: orderItems,
 
           subtotal: calculatedSubtotal,
-
           deliveryBaseCharge: DELIVERY_BASE_CHARGE,
-
           deliveryDiscount: DELIVERY_DISCOUNT,
-
-          deliveryCharge,
-
+          deliveryCharge: DELIVERY_CHARGE,
           handlingCharge: HANDLING_CHARGE,
-
           totalAmount: calculatedTotalAmount,
 
           paymentMethod,
-
           status: 'Confirmed'
-
         }],
         { session }
       );
 
       order = createdOrders[0];
-
     });
 
-    // Transaction committed successfully
-
-    // 14. Send welcome email after successful order
-    if (
-      customerCreated &&
-      emailIsValid(order.customer.email)
-    ) {
-
-      try {
-
-        await sendSignupCreatedEmail({
-          name: user.name,
-          email: order.customer.email,
-          uniqueUserId: user.uniqueUserId
-        });
-
-      } catch (emailError) {
-
-        console.error('Welcome email failed:', emailError);
-
-      }
-
-    }
-
-    // 15. Customer response
+    // 12. Success response
     const customerDetails = {
       _id: user._id,
       uniqueUserId: user.uniqueUserId,
@@ -364,78 +585,48 @@ export const createOrder = async (req, res) => {
       pincode: order.customer.pincode
     };
 
-    // 16. Success response
     return res.status(201).json({
-
       success: true,
-
-      message: 'Order placed successfully. Stock updated.',
-
+      message: 'Order placed successfully. Product and packaging stock updated.',
       customerCreated,
-
       customer: customerDetails,
-
       order
-
     });
 
   } catch (error) {
-
     console.error('Create order error:', error);
 
     if (error.code === 11000) {
-
       const duplicateField = Object.keys(
         error.keyPattern || {}
       )[0];
 
       return res.status(409).json({
-
         success: false,
-
         message: duplicateField === 'email'
           ? 'Email duplicate index exists. Please check your database indexes.'
           : 'Customer mobile number already exists. Please try again.',
-
         field: duplicateField || 'unknown'
-
       });
-
     }
 
     return res.status(error.statusCode || 500).json({
-
       success: false,
-
       message: error.statusCode
         ? error.message
         : 'Unable to create your order.'
-
     });
 
   } finally {
-
     await session.endSession();
-
   }
-
 };
-
-
-// Helper: validate optional email
-const emailIsValid = (email) =>
-  typeof email === 'string' &&
-  /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
-
-
-
 
 // =====================================
 // GET ALL ORDERS (ADMIN)
 // =====================================
 
 export const getOrders = async (req, res) => {
-  console.log('Fetching all orders for admin...');
   try {
     const orders = await Order.find()
       .sort({ createdAt: -1 });
@@ -455,7 +646,6 @@ export const getOrders = async (req, res) => {
   }
 };
 
-
 // =====================================
 // GET LOGGED-IN CUSTOMER ORDERS
 // =====================================
@@ -465,7 +655,7 @@ export const getMyOrders = async (req, res) => {
     if (!req.user?.id) {
       return res.status(401).json({
         success: false,
-        message: 'Please log in to view your ,lllorders.'
+        message: 'Please log in to view your orders.'
       });
     }
 
@@ -488,7 +678,6 @@ export const getMyOrders = async (req, res) => {
   }
 };
 
-
 // =====================================
 // GET SINGLE ORDER
 // =====================================
@@ -498,7 +687,7 @@ export const getOrderById = async (req, res) => {
     if (!req.user?.id) {
       return res.status(401).json({
         success: false,
-        message: 'Please log in to view tkkkkkhis ossssssssssssrder.'
+        message: 'Please log in to view this order.'
       });
     }
 
@@ -506,8 +695,6 @@ export const getOrderById = async (req, res) => {
       orderId: req.params.orderId
     };
 
-    // Customers can only access their own orders.
-    // Admins can access any order.
     if (req.user.role !== 'ADMIN') {
       filter.userId = req.user.id;
     }
@@ -536,56 +723,670 @@ export const getOrderById = async (req, res) => {
   }
 };
 
-
 // =====================================
 // UPDATE ORDER STATUS (ADMIN)
 // =====================================
 
 export const updateOrderStatus = async (req, res) => {
+  const session = await mongoose.startSession();
+
+  let updatedOrder;
+  let alreadyCancelled = false;
+
   try {
     const { status } = req.body;
 
-    const allowedStatuses = [
-      'Confirmed',
-      'Processing',
-      'Shipped',
-      'Out for Delivery',
-      'Delivered',
-      'Cancelled'
-    ];
-
-    if (!allowedStatuses.includes(status)) {
+    if (!ALLOWED_ORDER_STATUSES.includes(status)) {
       return res.status(400).json({
         success: false,
         message: 'Invalid order status.'
       });
     }
 
-    const order = await Order.findOneAndUpdate(
-      { orderId: req.params.orderId },
-      { status },
-      { new: true, runValidators: true }
-    );
+    await session.withTransaction(async () => {
+      const order = await Order.findOne({
+        orderId: req.params.orderId
+      }).session(session);
 
-    if (!order) {
-      return res.status(404).json({
-        success: false,
-        message: 'Order not found.'
-      });
-    }
+      if (!order) {
+        const error = new Error('Order not found.');
+        error.statusCode = 404;
+        throw error;
+      }
+
+      if (order.status === 'Cancelled') {
+        if (status === 'Cancelled') {
+          alreadyCancelled = true;
+          updatedOrder = order;
+          return;
+        }
+
+        const error = new Error(
+          'A cancelled order cannot be reopened automatically.'
+        );
+
+        error.statusCode = 409;
+        throw error;
+      }
+
+      if (status === 'Cancelled') {
+        // Atomically claim the cancellation.
+        // A concurrent cancellation cannot also restore stock.
+        const claimedOrder = await Order.findOneAndUpdate(
+          {
+            _id: order._id,
+            status: { $ne: 'Cancelled' }
+          },
+          {
+            $set: {
+              status: 'Cancelled'
+            }
+          },
+          {
+            new: true,
+            session
+          }
+        );
+
+        if (!claimedOrder) {
+          const error = new Error(
+            'Order status changed. Please refresh and try again.'
+          );
+
+          error.statusCode = 409;
+          throw error;
+        }
+
+        await restoreOrderStock(claimedOrder, session);
+
+        updatedOrder = claimedOrder;
+
+      } else {
+        order.status = status;
+
+        await order.save({ session });
+
+        updatedOrder = order;
+      }
+    });
 
     return res.status(200).json({
       success: true,
-      message: 'Order status updated successfully.',
-      order
+      message: alreadyCancelled
+        ? 'Order already cancelled. Stock was not restored again.'
+        : status === 'Cancelled'
+          ? 'Order cancelled successfully. Product and packaging stock restored.'
+          : 'Order status updated successfully.',
+      alreadyCancelled,
+      order: updatedOrder
     });
 
   } catch (error) {
     console.error('Update order status error:', error);
 
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.statusCode
+        ? error.message
+        : 'Unable to update order status.'
+    });
+
+  } finally {
+    await session.endSession();
+  }
+};
+
+// =====================================
+// GET REGISTERED CUSTOMERS
+// =====================================
+
+export const getRegisteredCustomers = async (req, res) => {
+  try {
+    const customers = await UserDetails.find({
+      role: 'CUSTOMER'
+    })
+      .select('uniqueUserId name phone email status createdAt')
+      .sort({ createdAt: -1 })
+      .lean();
+
+    return res.status(200).json({
+      success: true,
+      customers
+    });
+
+  } catch (error) {
+    console.error('Get registered customers error:', error);
+
     return res.status(500).json({
       success: false,
-      message: 'Unable to update order status.'
+      message: 'Unable to fetch registered customers.'
+    });
+  }
+};
+
+// =====================================
+// ADMIN REPORTS
+// =====================================
+
+export const getAdminReports = async (req, res) => {
+  try {
+    const { from, to } = req.query;
+
+    // Date filter
+    const endDate = to
+      ? new Date(`${to}T00:00:00.000Z`)
+      : new Date();
+
+    const startDate = from
+      ? new Date(`${from}T00:00:00.000Z`)
+      : new Date(endDate.getTime() - 29 * 24 * 60 * 60 * 1000);
+
+    if (
+      Number.isNaN(startDate.getTime()) ||
+      Number.isNaN(endDate.getTime()) ||
+      startDate > endDate
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid report date range.'
+      });
+    }
+
+    const exclusiveEndDate = new Date(endDate);
+
+    exclusiveEndDate.setUTCDate(
+      exclusiveEndDate.getUTCDate() + 1
+    );
+
+    const dateFilter = {
+      createdAt: {
+        $gte: startDate,
+        $lt: exclusiveEndDate
+      }
+    };
+
+    const cancelledFilter = {
+      ...dateFilter,
+      status: { $ne: 'Cancelled' }
+    };
+
+    const LOW_STOCK_THRESHOLD = 5;
+
+    const [
+      orderSummary,
+      statusSummary,
+      dailySales,
+      productSales,
+      paymentSummary,
+      customerOrders,
+      newCustomers,
+      inventoryProducts,
+      financialSummary
+    ] = await Promise.all([
+
+      // 1. Order summary
+      Order.aggregate([
+        { $match: dateFilter },
+        {
+          $group: {
+            _id: null,
+            totalOrders: { $sum: 1 },
+
+            totalRevenue: {
+              $sum: {
+                $cond: [
+                  { $ne: ['$status', 'Cancelled'] },
+                  '$totalAmount',
+                  0
+                ]
+              }
+            },
+
+            deliveredRevenue: {
+              $sum: {
+                $cond: [
+                  { $eq: ['$status', 'Delivered'] },
+                  '$totalAmount',
+                  0
+                ]
+              }
+            },
+
+            cancelledOrders: {
+              $sum: {
+                $cond: [
+                  { $eq: ['$status', 'Cancelled'] },
+                  1,
+                  0
+                ]
+              }
+            },
+
+            averageOrderValue: {
+              $avg: {
+                $cond: [
+                  { $ne: ['$status', 'Cancelled'] },
+                  '$totalAmount',
+                  null
+                ]
+              }
+            }
+          }
+        }
+      ]),
+
+      // 2. Order status
+      Order.aggregate([
+        { $match: dateFilter },
+        {
+          $group: {
+            _id: '$status',
+            count: { $sum: 1 }
+          }
+        },
+        { $sort: { count: -1 } }
+      ]),
+
+      // 3. Daily sales
+      Order.aggregate([
+        { $match: cancelledFilter },
+        {
+          $group: {
+            _id: {
+              $dateToString: {
+                format: '%Y-%m-%d',
+                date: '$createdAt',
+                timezone: 'UTC'
+              }
+            },
+            revenue: { $sum: '$totalAmount' },
+            orders: { $sum: 1 }
+          }
+        },
+        { $sort: { _id: 1 } }
+      ]),
+
+      // 4. Product sales
+      Order.aggregate([
+        { $match: cancelledFilter },
+        { $unwind: '$items' },
+        {
+          $group: {
+            _id: {
+              productId: '$items.productId',
+              name: '$items.name',
+              weight: '$items.weight'
+            },
+            quantitySold: {
+              $sum: '$items.quantity'
+            },
+            revenue: {
+              $sum: {
+                $multiply: [
+                  '$items.price',
+                  '$items.quantity'
+                ]
+              }
+            },
+            originalRevenue: {
+              $sum: {
+                $multiply: [
+                  '$items.oldPrice',
+                  '$items.quantity'
+                ]
+              }
+            }
+          }
+        },
+        {
+          $project: {
+            _id: 0,
+            productId: '$_id.productId',
+            name: '$_id.name',
+            weight: '$_id.weight',
+            quantitySold: 1,
+            revenue: 1,
+            originalRevenue: 1,
+            discount: {
+              $subtract: [
+                '$originalRevenue',
+                '$revenue'
+              ]
+            }
+          }
+        },
+        { $sort: { quantitySold: -1 } }
+      ]),
+
+      // 5. Payment summary
+      Order.aggregate([
+        { $match: cancelledFilter },
+        {
+          $group: {
+            _id: '$paymentMethod',
+            orders: { $sum: 1 },
+            revenue: { $sum: '$totalAmount' }
+          }
+        }
+      ]),
+
+      // 6. Customer order analytics
+      Order.aggregate([
+        { $match: cancelledFilter },
+        {
+          $group: {
+            _id: '$userId',
+            customerName: {
+              $first: '$customer.name'
+            },
+            mobile: {
+              $first: '$customer.mobile'
+            },
+            uniqueUserId: {
+              $first: '$customer.uniqueUserId'
+            },
+            totalOrders: { $sum: 1 },
+            totalSpent: { $sum: '$totalAmount' }
+          }
+        },
+        { $sort: { totalSpent: -1 } }
+      ]),
+
+      // 7. New customers
+      UserDetails.countDocuments({
+        role: 'CUSTOMER',
+        createdAt: dateFilter.createdAt
+      }),
+
+      // 8. Inventory products
+      Product.find()
+        .select('name category weight price oldPrice stock active createdAt')
+        .lean(),
+
+      // 9. Financial summary
+      Order.aggregate([
+        { $match: cancelledFilter },
+        {
+          $group: {
+            _id: null,
+
+            productSales: {
+              $sum: '$subtotal'
+            },
+
+            deliveryBaseCharges: {
+              $sum: '$deliveryBaseCharge'
+            },
+
+            deliveryDiscounts: {
+              $sum: '$deliveryDiscount'
+            },
+
+            deliveryCharges: {
+              $sum: '$deliveryCharge'
+            },
+
+            handlingCharges: {
+              $sum: '$handlingCharge'
+            },
+
+            totalRevenue: {
+              $sum: '$totalAmount'
+            },
+
+            totalOrders: {
+              $sum: 1
+            }
+          }
+        }
+      ])
+    ]);
+
+    // Summary
+    const summary = orderSummary[0] || {
+      totalOrders: 0,
+      totalRevenue: 0,
+      deliveredRevenue: 0,
+      cancelledOrders: 0,
+      averageOrderValue: 0
+    };
+
+    // Product analytics
+    const topProducts = productSales.slice(0, 5);
+
+    const validProductIds = productSales
+      .map(item => item.productId)
+      .filter(id => mongoose.isValidObjectId(id))
+      .map(id => new mongoose.Types.ObjectId(id));
+
+    const soldProducts = validProductIds.length
+      ? await Product.find({
+          _id: { $in: validProductIds }
+        })
+          .select('name category weight')
+          .lean()
+      : [];
+
+    const productCategoryMap = new Map(
+      soldProducts.map(product => [
+        String(product._id),
+        product.category
+      ])
+    );
+
+    // Category sales
+    const categoryMap = new Map();
+
+    for (const product of productSales) {
+      const category =
+        productCategoryMap.get(product.productId) ||
+        'Uncategorized';
+
+      const existing = categoryMap.get(category) || {
+        category,
+        quantitySold: 0,
+        revenue: 0,
+        products: 0
+      };
+
+      existing.quantitySold += product.quantitySold;
+      existing.revenue += product.revenue;
+      existing.products += 1;
+
+      categoryMap.set(category, existing);
+    }
+
+    const categorySales = Array.from(
+      categoryMap.values()
+    ).sort((a, b) => b.revenue - a.revenue);
+
+    // Slow-moving products
+    const soldQuantityMap = new Map(
+      productSales.map(item => [
+        `${item.productId}-${item.weight}`,
+        item.quantitySold
+      ])
+    );
+
+    const slowMovingProducts = inventoryProducts
+      .filter(product => product.active)
+      .map(product => ({
+        productId: String(product._id),
+        name: product.name,
+        category: product.category,
+        weight: product.weight,
+        stock: product.stock,
+        quantitySold:
+          soldQuantityMap.get(
+            `${product._id}-${product.weight}`
+          ) || 0
+      }))
+      .sort((a, b) => a.quantitySold - b.quantitySold)
+      .slice(0, 5);
+
+    // Customer analytics
+    const totalCustomers = customerOrders.length;
+
+    const repeatCustomers = customerOrders.filter(
+      customer => customer.totalOrders > 1
+    ).length;
+
+    const singleOrderCustomers = customerOrders.filter(
+      customer => customer.totalOrders === 1
+    ).length;
+
+    const topCustomers = customerOrders
+      .slice(0, 5)
+      .map(customer => ({
+        uniqueUserId: customer.uniqueUserId || '',
+        name: customer.customerName || '',
+        mobile: customer.mobile || '',
+        totalOrders: customer.totalOrders,
+        totalSpent: customer.totalSpent
+      }));
+
+    // Inventory analytics
+    const activeProducts = inventoryProducts.filter(
+      product => product.active
+    );
+
+    const totalStockUnits = activeProducts.reduce(
+      (total, product) => total + product.stock,
+      0
+    );
+
+    const lowStockProducts = activeProducts.filter(
+      product =>
+        product.stock > 0 &&
+        product.stock <= LOW_STOCK_THRESHOLD
+    );
+
+    const outOfStockProducts = activeProducts.filter(
+      product => product.stock === 0
+    );
+
+    const stockValuation = activeProducts.reduce(
+      (total, product) =>
+        total + product.stock * product.price,
+      0
+    );
+
+    const inventorySummary = {
+      totalProducts: inventoryProducts.length,
+      activeProducts: activeProducts.length,
+      inactiveProducts:
+        inventoryProducts.length - activeProducts.length,
+      totalStockUnits,
+      lowStockCount: lowStockProducts.length,
+      outOfStockCount: outOfStockProducts.length,
+      lowStockThreshold: LOW_STOCK_THRESHOLD,
+      stockValuation
+    };
+
+    const lowStockItems = lowStockProducts.map(product => ({
+      productId: String(product._id),
+      name: product.name,
+      category: product.category,
+      weight: product.weight,
+      stock: product.stock
+    }));
+
+    const outOfStockItems = outOfStockProducts.map(product => ({
+      productId: String(product._id),
+      name: product.name,
+      category: product.category,
+      weight: product.weight
+    }));
+
+    // Financial analytics
+    const financial = financialSummary[0] || {
+      productSales: 0,
+      deliveryBaseCharges: 0,
+      deliveryDiscounts: 0,
+      deliveryCharges: 0,
+      handlingCharges: 0,
+      totalRevenue: 0,
+      totalOrders: 0
+    };
+
+    // Final response
+    return res.status(200).json({
+      success: true,
+      message: 'Reports fetched successfully.',
+
+      filters: {
+        from: startDate.toISOString().slice(0, 10),
+        to: endDate.toISOString().slice(0, 10)
+      },
+
+      summary: {
+        totalOrders: summary.totalOrders || 0,
+        totalRevenue: summary.totalRevenue || 0,
+        deliveredRevenue: summary.deliveredRevenue || 0,
+        cancelledOrders: summary.cancelledOrders || 0,
+        averageOrderValue: Math.round(
+          summary.averageOrderValue || 0
+        ),
+        totalCustomers
+      },
+
+      statusSummary,
+      dailySales,
+      topProducts,
+      paymentSummary,
+
+      salesAnalytics: {
+        categorySales,
+        totalCategoryRevenue: categorySales.reduce(
+          (total, item) => total + item.revenue,
+          0
+        )
+      },
+
+      productAnalytics: {
+        totalProductsSold: productSales.length,
+        totalQuantitySold: productSales.reduce(
+          (total, item) => total + item.quantitySold,
+          0
+        ),
+        topProducts,
+        slowMovingProducts
+      },
+
+      customerAnalytics: {
+        totalCustomers,
+        newCustomers,
+        repeatCustomers,
+        singleOrderCustomers,
+        topCustomers
+      },
+
+      inventoryAnalytics: {
+        ...inventorySummary,
+        lowStockProducts: lowStockItems,
+        outOfStockProducts: outOfStockItems
+      },
+
+      financialAnalytics: {
+        productSales: financial.productSales,
+        deliveryBaseCharges: financial.deliveryBaseCharges,
+        deliveryDiscounts: financial.deliveryDiscounts,
+        deliveryCharges: financial.deliveryCharges,
+        handlingCharges: financial.handlingCharges,
+        totalRevenue: financial.totalRevenue,
+        totalOrders: financial.totalOrders,
+        estimatedProfit: null,
+        profitMessage:
+          'Profit calculation requires product purchase cost.'
+      }
+    });
+
+  } catch (error) {
+    console.error('Admin reports error:', error);
+
+    return res.status(500).json({
+      success: false,
+      message: 'Unable to generate reports.'
     });
   }
 };

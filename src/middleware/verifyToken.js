@@ -7,7 +7,6 @@ const verifyToken = async (req, res, next) => {
 
     // Get Authorization header
     const authHeader = req.headers.authorization;
-
     if (!authHeader) {
       return res.status(401).json({
         message: 'Missing Token'

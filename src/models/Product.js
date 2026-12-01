@@ -47,7 +47,11 @@ const productSchema = new mongoose.Schema({
         required: true,
         min: 1
     },
-
+purchaseCost: {
+      type: Number,
+    min: 0,
+    default: 0
+},
     oldPrice: {
         type: Number,
         required: true,
