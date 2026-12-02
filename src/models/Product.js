@@ -47,11 +47,11 @@ const productSchema = new mongoose.Schema({
         required: true,
         min: 1
     },
-purchaseCost: {
-      type: Number,
-    min: 0,
-    default: 0
-},
+    purchaseCost: {
+        type: Number,
+        min: 0,
+        default: 0
+    },
     oldPrice: {
         type: Number,
         required: true,
@@ -76,8 +76,59 @@ purchaseCost: {
     active: {
         type: Boolean,
         default: true
-    }
+    },
+    // Additional Product Information
+    // Additional Product Information
+    productInformation: {
+        manufacturerName: {
+            type: String,
+            default: "",
+            trim: true
+        },
 
+        manufacturerAddress: {
+            type: String,
+            default: "",
+            trim: true
+        },
+
+        countryOfOrigin: {
+            type: String,
+            default: "India",
+            trim: true
+        },
+
+        ingredients: {
+            type: String,
+            default: "",
+            trim: true
+        },
+
+        allergenInformation: {
+            type: String,
+            default: "",
+            trim: true
+        },
+
+        shelfLife: {
+            value: {
+                type: Number,
+                default: 0,
+                min: 0
+            },
+            unit: {
+                type: String,
+                enum: ["DAYS", "MONTHS", "YEARS"],
+                default: "DAYS"
+            }
+        },
+
+        storageInstructions: {
+            type: String,
+            default: "",
+            trim: true
+        }
+    },
 }, {
     timestamps: true
 });

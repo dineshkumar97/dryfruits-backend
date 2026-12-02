@@ -16,7 +16,7 @@ import orderRoutes from "./src/routes/orderRoutes.js";
 import contactRoutes from "./src/routes/contactRoutes.js";
 import bulkPurchaseRoutes from "./src/routes/bulkPurchaseRoutes.js";
 import bulkStockRoutes from "./src/routes/bulkStockRoutes.js";
-
+import storeSettingsRoutes from "./src/routes/storeSettingsRoutes.js";
 import { errorHandler } from "./src/middleware/errorHandler.js";
 import { requestLogger } from "./src/middleware/requestLogger.js";
 import { initializeSocket } from "./socket-server.js";
@@ -105,6 +105,7 @@ app.use(
 
 app.use("/dry-fruits-be-nut/bulk-purchase", bulkPurchaseRoutes);
 app.use("/dry-fruits-be-nut/bulk-stock", bulkStockRoutes);
+app.use("/dry-fruits-be-nut/store-settings", storeSettingsRoutes);
 
 app.use(errorHandler);
 // =====================================================
