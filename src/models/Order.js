@@ -23,6 +23,12 @@ const batchAllocationSchema = new mongoose.Schema({
 
 // Order item schema
 const orderItemSchema = new mongoose.Schema({
+    category: {
+        type: String,
+        required: true,
+        trim: true,
+        default: 'Uncategorized'
+    },
     productId: {
         type: String,
         required: true
@@ -139,6 +145,7 @@ const orderSchema = new mongoose.Schema({
         }
     },
 
+    // Products included in the order
     items: {
         type: [orderItemSchema],
         required: true
@@ -197,12 +204,36 @@ const orderSchema = new mongoose.Schema({
             'Cancelled'
         ],
         default: 'Confirmed'
+    },
+
+    cancellation: {
+        reason: {
+            type: String,
+            default: ''
+        },
+
+        additionalComments: {
+            type: String,
+            default: ''
+        },
+
+        cancelledBy: {
+            type: String,
+            enum: ['CUSTOMER', 'ADMIN'],
+            default: null
+        },
+
+        cancelledAt: {
+            type: Date,
+            default: null
+        }
     }
 
 }, {
     timestamps: true
 });
 
+// Create Order model
 const Order = mongoose.model('Order', orderSchema);
 
 export default Order;

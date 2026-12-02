@@ -249,7 +249,8 @@ const restoreOrderStock = async (order, session) => {
 
 // =====================================
 // CREATE CUSTOMER ORDER
-// =====================================
+// =====================================createdOrders
+
 
 export const createOrder = async (req, res) => {
   const session = await mongoose.startSession();
@@ -280,7 +281,7 @@ export const createOrder = async (req, res) => {
         customer?.deliveryPersonName?.trim();
 
       const deliveryPersonEmail =
-        customer?.deliveryPersonEmail?.trim().toLowerCase();
+        customer?.deliveryPersonEmail?.trim().toLowerCase() || '';
 
       const deliveryPhone =
         customer?.deliveryPhone?.trim();
@@ -294,8 +295,8 @@ export const createOrder = async (req, res) => {
         !/^[0-9]{6}$/.test(pincode) ||
         !deliveryPersonName ||
         deliveryPersonName.length < 3 ||
-        !deliveryPersonEmail ||
-        !emailIsValid(deliveryPersonEmail) ||
+        (deliveryPersonEmail &&
+          !emailIsValid(deliveryPersonEmail)) ||
         !deliveryPhone ||
         !/^[6-9][0-9]{9}$/.test(deliveryPhone)
       ) {
@@ -348,7 +349,7 @@ export const createOrder = async (req, res) => {
         productQuantities.set(
           productId,
           (productQuantities.get(productId) || 0) +
-            Number(item.quantity)
+          Number(item.quantity)
         );
       }
 
@@ -422,6 +423,7 @@ export const createOrder = async (req, res) => {
         orderItems.push({
           productId: String(product._id),
           name: product.name,
+          category: product.category || 'Uncategorized',
           image: product.image || '',
           weight: product.weight,
           price: product.price,
@@ -621,6 +623,7 @@ export const createOrder = async (req, res) => {
     await session.endSession();
   }
 };
+
 
 // =====================================
 // GET ALL ORDERS (ADMIN)
@@ -842,6 +845,8 @@ export const updateOrderStatus = async (req, res) => {
 
 export const getRegisteredCustomers = async (req, res) => {
   try {
+
+    // 1. Fetch registered customers
     const customers = await UserDetails.find({
       role: 'CUSTOMER'
     })
@@ -849,21 +854,96 @@ export const getRegisteredCustomers = async (req, res) => {
       .sort({ createdAt: -1 })
       .lean();
 
+    // 2. Fetch customer order details
+    const customerDetails = await Promise.all(
+      customers.map(async (user) => {
+
+        const latestOrder = await Order.findOne({
+          userId: user._id
+        })
+          .sort({ createdAt: -1 })
+          .select('customer')
+          .lean();
+
+        const totalOrders = await Order.countDocuments({
+          userId: user._id
+        });
+
+        return {
+          _id: user._id,
+          uniqueUserId: user.uniqueUserId,
+          name: user.name,
+          mobile: user.phone,
+          email: user.email,
+          status: user.status,
+          createdAt: user.createdAt,
+
+          deliveryPersonName:
+            latestOrder?.customer?.deliveryPersonName || '',
+
+          deliveryPhone:
+            latestOrder?.customer?.deliveryPhone || '',
+
+          deliveryPersonEmail:
+            latestOrder?.customer?.deliveryPersonEmail || '',
+
+          address:
+            latestOrder?.customer?.address || '',
+
+          city:
+            latestOrder?.customer?.city || '',
+
+          pincode:
+            latestOrder?.customer?.pincode || '',
+
+          totalOrders
+        };
+      })
+    );
+
+    // 3. Calculate total revenue
+   const revenueResult = await Order.aggregate([
+  {
+    $match: {
+      status: 'Delivered'
+    }
+  },
+  {
+    $group: {
+      _id: null,
+      totalRevenue: {
+        $sum: '$totalAmount'
+      }
+    }
+  }
+]);
+
+const totalRevenue =
+  revenueResult.length > 0
+    ? revenueResult[0].totalRevenue
+    : 0;
+
+    // 4. Send response
     return res.status(200).json({
       success: true,
-      customers
+      totalRevenue,
+      customers: customerDetails
     });
 
   } catch (error) {
-    console.error('Get registered customers error:', error);
+
+    console.error(
+      'Get registered customers error:',
+      error
+    );
 
     return res.status(500).json({
       success: false,
       message: 'Unable to fetch registered customers.'
     });
+
   }
 };
-
 // =====================================
 // ADMIN REPORTS
 // =====================================
@@ -1161,10 +1241,10 @@ export const getAdminReports = async (req, res) => {
 
     const soldProducts = validProductIds.length
       ? await Product.find({
-          _id: { $in: validProductIds }
-        })
-          .select('name category weight')
-          .lean()
+        _id: { $in: validProductIds }
+      })
+        .select('name category weight')
+        .lean()
       : [];
 
     const productCategoryMap = new Map(
@@ -1387,6 +1467,75 @@ export const getAdminReports = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Unable to generate reports.'
+    });
+  }
+};
+
+
+// Admin: Get all-time product inventory stock summary
+export const getAdminStockSummary = async (req, res) => {
+  try {
+    // Get active products directly from Product Inventory
+    const products = await Product.find({ active: true })
+      .select('_id name category weight stock')
+      .sort({ name: 1, weight: 1 })
+      .lean();
+
+    // Get all non-cancelled orders
+    const orders = await Order.find({
+      status: { $ne: 'Cancelled' }
+    })
+      .select('items.productId items.name items.weight items.quantity')
+      .lean();
+
+    // Calculate sold quantity using exact product ID and weight
+    const soldMap = new Map();
+
+    for (const order of orders) {
+      for (const item of order.items || []) {
+        const productId = String(item.productId || '').trim();
+        const weight = String(item.weight || '').trim();
+
+        if (!productId || !weight) continue;
+
+        const key = `${productId}::${weight}`;
+
+        const currentSold = soldMap.get(key) || 0;
+
+        soldMap.set(
+          key,
+          currentSold + Number(item.quantity || 0)
+        );
+      }
+    }
+
+    // Build summary from inventory products only
+    const summary = products.map(product => {
+      const productId = String(product._id);
+      const key = `${productId}::${product.weight}`;
+
+      return {
+        productId,
+        productName: product.name,
+        category: product.category,
+        weight: product.weight,
+        sold: soldMap.get(key) || 0,
+        available: Number(product.stock || 0)
+      };
+    });
+
+    return res.status(200).json({
+      success: true,
+      totalProducts: summary.length,
+      summary
+    });
+
+  } catch (error) {
+    console.error('Admin stock summary error:', error);
+
+    return res.status(500).json({
+      success: false,
+      message: 'Unable to fetch stock summary.'
     });
   }
 };

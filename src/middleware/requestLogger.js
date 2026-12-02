@@ -12,13 +12,13 @@ export const requestLogger = (req, res, next) => {
     res.on("finish", () => {
         const responseTime = Date.now() - startTime;
 
-        console.log({
-            requestId,
-            method: req.method,
-            url: req.originalUrl,
-            statusCode: res.statusCode,
-            responseTime: `${responseTime}ms`
-        });
+        // console.log({
+        //     requestId,
+        //     method: req.method,
+        //     url: req.originalUrl,
+        //     statusCode: res.statusCode,
+        //     responseTime: `${responseTime}ms`
+        // });
     });
 
     next();

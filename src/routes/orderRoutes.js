@@ -7,7 +7,8 @@ import {
   updateOrderStatus,
   getOrderById,
   getRegisteredCustomers,
-  getAdminReports
+  getAdminReports,
+  getAdminStockSummary
 } from '../controllers/orderController.js';
 import verifyToken, {
   authorizeRoles
@@ -54,5 +55,12 @@ router.put(
 
 // View single order
 router.get('/:orderId', verifyToken, getOrderById);
+// Admin: Get stock summary
+router.get(
+  '/admin/stock-summary',
+  verifyToken,
+  authorizeRoles('ADMIN'),
+  getAdminStockSummary
+);
 
 export default router;
