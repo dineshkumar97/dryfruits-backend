@@ -52,10 +52,10 @@ const packagingBatchSchema = new mongoose.Schema({
         min: 1
     },
     remainingPacks: {
-    type: Number,
-    required: true,
-    min: 0
-},
+        type: Number,
+        required: true,
+        min: 0
+    },
 
     totalGramsUsed: {
         type: Number,
@@ -84,7 +84,28 @@ const packagingBatchSchema = new mongoose.Schema({
     packagingDate: {
         type: Date,
         default: Date.now
-    }
+    },
+    purchaseDeductions: [{
+        purchaseId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "BulkPurchase",
+            required: true
+        },
+        purchaseNumber: {
+            type: String,
+            default: ""
+        },
+        gramsConsumed: {
+            type: Number,
+            required: true,
+            min: 0
+        },
+        gramsReturned: {
+            type: Number,
+            default: 0,
+            min: 0
+        }
+    }]
 
 }, {
     timestamps: true

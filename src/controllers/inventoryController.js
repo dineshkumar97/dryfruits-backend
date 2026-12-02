@@ -2,6 +2,7 @@
 import mongoose from "mongoose";
 import Product from "../models/Product.js";
 import BulkStock from "../models/BulkStock.js";
+import BulkPurchase from "../models/BulkPurchase.js";
 import PackagingBatch from "../models/PackagingBatch.js";
 
 const WEIGHT_IN_GRAMS = {
@@ -403,12 +404,14 @@ export const getPackagingHistory = async (req, res, next) => {
 // =====================================
 // CREATE PACKAGING
 // =====================================
+
 export const createPackaging = async (req, res, next) => {
     let session;
 
     try {
         const { productId, numberOfPacks } = req.body;
 
+        // 1. Validate product ID.
         if (!mongoose.Types.ObjectId.isValid(productId)) {
             return res.status(400).json({
                 message: "Please select a valid product."
@@ -429,15 +432,12 @@ export const createPackaging = async (req, res, next) => {
 
         await session.withTransaction(async () => {
 
-            // Find selected product variant.
+            // 2. Find selected product.
             const product = await Product.findById(productId)
                 .session(session);
 
             if (!product) {
-                throw createHttpError(
-                    "Product not found.",
-                    404
-                );
+                throw createHttpError("Product not found.", 404);
             }
 
             if (!product.active) {
@@ -449,9 +449,7 @@ export const createPackaging = async (req, res, next) => {
             const gramsPerPack = WEIGHT_IN_GRAMS[product.weight];
 
             if (!gramsPerPack) {
-                throw createHttpError(
-                    "Invalid product weight."
-                );
+                throw createHttpError("Invalid product weight.");
             }
 
             const totalGramsUsed = gramsPerPack * packs;
@@ -465,7 +463,7 @@ export const createPackaging = async (req, res, next) => {
             const productKey =
                 `${product.category.trim().toLowerCase()}::${product.name.trim().toLowerCase()}`;
 
-            // Find raw stock.
+            // 3. Find raw bulk stock.
             const bulkStock = await BulkStock.findOne({
                 productKey
             }).session(session);
@@ -510,7 +508,90 @@ export const createPackaging = async (req, res, next) => {
                 );
             }
 
-            // Weighted average cost calculation.
+            // 4. FIFO - Find purchase-wise raw stock.
+            // IMPORTANT: BulkPurchase does not store productKey.
+            // Therefore, match using productName and category.
+
+            const bulkPurchases = await BulkPurchase.find({
+                productName: bulkStock.productName,
+                category: bulkStock.category,
+                remainingGrams: { $gt: 0 }
+            })
+                .sort({
+                    purchaseDate: 1,
+                    createdAt: 1,
+                    _id: 1
+                })
+                .session(session);
+
+            const totalPurchaseAvailable = bulkPurchases.reduce(
+                (total, purchase) =>
+                    total + Number(purchase.remainingGrams || 0),
+                0
+            );
+
+            console.log("FIFO PRODUCT:", bulkStock.productName);
+            console.log("FIFO CATEGORY:", bulkStock.category);
+            console.log("FIFO PURCHASE COUNT:", bulkPurchases.length);
+            console.log("FIFO TOTAL:", totalPurchaseAvailable);
+
+            // 5. Verify purchase-wise stock.
+            if (
+                roundGrams(totalPurchaseAvailable) !==
+                roundGrams(availableGrams)
+            ) {
+                throw createHttpError(
+                    `Purchase-wise stock mismatch. Bulk stock: ${availableGrams}g, purchase stock: ${totalPurchaseAvailable}g. Please reconcile inventory before packaging.`,
+                    409
+                );
+            }
+
+            // 6. Deduct purchase-wise stock using FIFO.
+            let gramsToConsume = totalGramsUsed;
+
+            const purchaseDeductions = [];
+
+            for (const purchase of bulkPurchases) {
+
+                if (gramsToConsume <= 0) {
+                    break;
+                }
+
+                const purchaseAvailableGrams = Number(
+                    purchase.remainingGrams || 0
+                );
+
+                const gramsConsumed = Math.min(
+                    purchaseAvailableGrams,
+                    gramsToConsume
+                );
+
+                purchase.remainingGrams = roundGrams(
+                    purchaseAvailableGrams - gramsConsumed
+                );
+
+                gramsToConsume = roundGrams(
+                    gramsToConsume - gramsConsumed
+                );
+
+                await purchase.save({ session });
+
+                purchaseDeductions.push({
+                    purchaseId: purchase._id,
+                    purchaseNumber: purchase.purchaseNumber,
+                    gramsConsumed,
+                    remainingGrams: purchase.remainingGrams
+                });
+            }
+
+            if (gramsToConsume > 0) {
+                throw createHttpError(
+                    "Insufficient purchase-wise raw stock.",
+                    409
+                );
+            }
+
+            // 7. Weighted average cost calculation.
             const costPerPack = roundMoney(
                 averageCostPerGram * gramsPerPack
             );
@@ -519,16 +600,19 @@ export const createPackaging = async (req, res, next) => {
                 averageCostPerGram * totalGramsUsed
             );
 
-            // Calculate remaining raw stock.
+            // 8. Calculate remaining raw stock.
             const remainingGrams = roundGrams(
                 availableGrams - totalGramsUsed
             );
 
             const remainingValue = roundMoney(
-                Math.max(0, totalCostValue - totalPackagingCost)
+                Math.max(
+                    0,
+                    totalCostValue - totalPackagingCost
+                )
             );
 
-            // Update raw stock.
+            // 9. Update raw stock.
             bulkStock.availableGrams = remainingGrams;
 
             bulkStock.totalCostValue = remainingGrams === 0
@@ -539,11 +623,9 @@ export const createPackaging = async (req, res, next) => {
                 ? 0
                 : bulkStock.totalCostValue / remainingGrams;
 
-            await bulkStock.save({
-                session
-            });
+            await bulkStock.save({ session });
 
-            // Increase existing saleable product stock.
+            // 10. Update existing saleable product stock.
             product.stock = Number(product.stock || 0) + packs;
 
             if (!Number.isSafeInteger(product.stock)) {
@@ -552,11 +634,9 @@ export const createPackaging = async (req, res, next) => {
                 );
             }
 
-            await product.save({
-                session
-            });
+            await product.save({ session });
 
-            // Create packaging history.
+            // 11. Create packaging history.
             const batchNumber =
                 `PK-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
 
@@ -574,15 +654,15 @@ export const createPackaging = async (req, res, next) => {
                 averageCostPerGram,
                 costPerPack,
                 totalPackagingCost,
-                packagingDate: new Date()
-            }], {
-                session
-            });
+                packagingDate: new Date(),
+                purchaseDeductions
+            }], { session });
 
             result = {
                 batch,
                 product,
-                bulkStock
+                bulkStock,
+                purchaseDeductions
             };
         });
 
@@ -592,6 +672,9 @@ export const createPackaging = async (req, res, next) => {
         });
 
     } catch (error) {
+
+        console.error("CREATE PACKAGING ERROR:", error);
+
         if (error.statusCode) {
             return res.status(error.statusCode).json({
                 message: error.message
@@ -607,10 +690,11 @@ export const createPackaging = async (req, res, next) => {
     }
 };
 
-// =====================================
+// ================================
 // UPDATE PACKAGED STOCK AND RETURN
 // REDUCED QUANTITY TO RAW MATERIAL
 // =====================================
+
 
 export const updatePackagedStock = async (req, res, next) => {
     let session;
@@ -619,14 +703,12 @@ export const updatePackagedStock = async (req, res, next) => {
         const { id } = req.params;
         const { stock } = req.body;
 
-        // 1. Validate product ID
         if (!mongoose.Types.ObjectId.isValid(id)) {
             return res.status(400).json({
                 message: "Invalid product ID."
             });
         }
 
-        // 2. Validate stock quantity
         const newStock = Number(stock);
 
         if (
@@ -647,8 +729,9 @@ export const updatePackagedStock = async (req, res, next) => {
 
         await session.withTransaction(async () => {
 
-            // 3. Find product
-            const product = await Product.findById(id).session(session);
+            // 1. Find product.
+            const product = await Product.findById(id)
+                .session(session);
 
             if (!product) {
                 throw createHttpError("Product not found.", 404);
@@ -660,69 +743,58 @@ export const updatePackagedStock = async (req, res, next) => {
                 );
             }
 
-            // 4. Find existing packaging batches (FIFO)
             const batches = await PackagingBatch.find({
                 productId: product._id,
                 remainingPacks: { $gt: 0 }
             })
                 .sort({
                     packagingDate: 1,
-                    createdAt: 1
+                    createdAt: 1,
+                    _id: 1
                 })
                 .session(session);
 
-            // Packaging batches are the source of truth
             const currentStock = batches.reduce(
                 (total, batch) =>
                     total + Number(batch.remainingPacks || 0),
                 0
             );
 
-            // No change
             if (newStock === currentStock) {
                 product.stock = currentStock;
                 await product.save({ session });
 
                 result = {
                     action: "NO_CHANGE",
-                    product,
                     previousStock: currentStock,
                     newStock,
-                    adjustedGrams: 0,
-                    adjustedValue: 0,
-                    rawMaterialUpdates: [],
-                    batch: null
+                    product,
+                    rawMaterialUpdates: []
                 };
 
                 return;
             }
 
-            // =================================================
-            // 5. INCREASE PACKAGED STOCK
-            // =================================================
+            const gramsPerPack = WEIGHT_IN_GRAMS[product.weight];
+
+            if (!gramsPerPack) {
+                throw createHttpError("Invalid product weight.");
+            }
+
+            const productKey =
+                `${product.category.trim().toLowerCase()}::${product.name.trim().toLowerCase()}`;
+
+            // 2. INCREASE PACKAGED STOCK.
             if (newStock > currentStock) {
 
                 const packsToAdd = newStock - currentStock;
-
-                const gramsPerPack = WEIGHT_IN_GRAMS[product.weight];
-
-                if (!gramsPerPack) {
-                    throw createHttpError(
-                        "Invalid product weight."
-                    );
-                }
-
-                const totalGramsUsed = gramsPerPack * packsToAdd;
+                const totalGramsUsed = packsToAdd * gramsPerPack;
 
                 if (!Number.isSafeInteger(totalGramsUsed)) {
                     throw createHttpError(
                         "Packaging quantity is too large."
                     );
                 }
-
-                // Find matching raw material
-                const productKey =
-                    `${product.category.trim().toLowerCase()}::${product.name.trim().toLowerCase()}`;
 
                 const bulkStock = await BulkStock.findOne({
                     productKey
@@ -736,39 +808,96 @@ export const updatePackagedStock = async (req, res, next) => {
                 }
 
                 const availableGrams = Number(
-                    bulkStock.availableGrams
+                    bulkStock.availableGrams || 0
                 );
 
                 const averageCostPerGram = Number(
-                    bulkStock.averageCostPerGram
+                    bulkStock.averageCostPerGram || 0
                 );
 
                 const totalCostValue = Number(
-                    bulkStock.totalCostValue
+                    bulkStock.totalCostValue || 0
                 );
 
-                if (
-                    !Number.isFinite(availableGrams) ||
-                    !Number.isFinite(averageCostPerGram) ||
-                    !Number.isFinite(totalCostValue) ||
-                    availableGrams < 0 ||
-                    averageCostPerGram < 0 ||
-                    totalCostValue < 0
-                ) {
-                    throw createHttpError(
-                        "Raw stock contains invalid inventory values.",
-                        409
-                    );
-                }
-
-                // Check raw material availability
                 if (availableGrams < totalGramsUsed) {
                     throw createHttpError(
                         `Insufficient raw stock. Available: ${availableGrams}g. Required: ${totalGramsUsed}g.`
                     );
                 }
 
-                // Use the same cost calculation as createPackaging
+                // 3. Get purchase records in FIFO order.
+                const bulkPurchases = await BulkPurchase.find({
+                    productName: bulkStock.productName,
+                    category: bulkStock.category,
+                    remainingGrams: { $gt: 0 }
+                })
+                    .sort({
+                        purchaseDate: 1,
+                        createdAt: 1,
+                        _id: 1
+                    })
+                    .session(session);
+
+                const totalPurchaseAvailable = bulkPurchases.reduce(
+                    (total, purchase) =>
+                        total + Number(purchase.remainingGrams || 0),
+                    0
+                );
+
+                if (
+                    roundGrams(totalPurchaseAvailable) !==
+                    roundGrams(availableGrams)
+                ) {
+                    throw createHttpError(
+                        `Purchase-wise stock mismatch. Bulk stock: ${availableGrams}g, purchase stock: ${totalPurchaseAvailable}g.`,
+                        409
+                    );
+                }
+
+                // 4. Deduct FIFO purchase quantities.
+                let gramsToConsume = totalGramsUsed;
+
+                const purchaseDeductions = [];
+
+                for (const purchase of bulkPurchases) {
+
+                    if (gramsToConsume <= 0) break;
+
+                    const purchaseAvailable = Number(
+                        purchase.remainingGrams || 0
+                    );
+
+                    const consumed = Math.min(
+                        purchaseAvailable,
+                        gramsToConsume
+                    );
+
+                    purchase.remainingGrams = roundGrams(
+                        purchaseAvailable - consumed
+                    );
+
+                    gramsToConsume = roundGrams(
+                        gramsToConsume - consumed
+                    );
+
+                    await purchase.save({ session });
+
+                    purchaseDeductions.push({
+                        purchaseId: purchase._id,
+                        purchaseNumber: purchase.purchaseNumber,
+                        gramsConsumed: consumed,
+                        gramsReturned: 0
+                    });
+                }
+
+                if (gramsToConsume > 0) {
+                    throw createHttpError(
+                        "Insufficient purchase-wise raw stock.",
+                        409
+                    );
+                }
+
+                // 5. Calculate cost.
                 const costPerPack = roundMoney(
                     averageCostPerGram * gramsPerPack
                 );
@@ -777,7 +906,6 @@ export const updatePackagedStock = async (req, res, next) => {
                     averageCostPerGram * totalGramsUsed
                 );
 
-                // Calculate remaining raw material
                 const remainingGrams = roundGrams(
                     availableGrams - totalGramsUsed
                 );
@@ -786,42 +914,37 @@ export const updatePackagedStock = async (req, res, next) => {
                     Math.max(0, totalCostValue - totalPackagingCost)
                 );
 
-                const remainingStockValue = remainingGrams === 0
+                bulkStock.availableGrams = remainingGrams;
+
+                bulkStock.totalCostValue = remainingGrams === 0
                     ? 0
                     : remainingValue;
 
-                const averageCostAfter = remainingGrams > 0
-                    ? remainingStockValue / remainingGrams
-                    : 0;
+                bulkStock.averageCostPerGram = remainingGrams === 0
+                    ? 0
+                    : remainingValue / remainingGrams;
 
-                // Update raw material stock
-                bulkStock.availableGrams = remainingGrams;
-                bulkStock.totalCostValue = remainingStockValue;
-                bulkStock.averageCostPerGram = averageCostAfter;
-
-                // Record raw material deduction
                 bulkStock.adjustments.push({
                     adjustmentType: "DECREASE",
                     quantityGrams: totalGramsUsed,
                     adjustmentValue: totalPackagingCost,
                     reason: "STOCK_CORRECTION",
-                    notes: `Used for manual packaged stock increase. Product: ${product.name}, added packs: ${packsToAdd}.`,
+                    notes: `Manual packaged stock increase. Product: ${product.name}.`,
                     stockBeforeGrams: availableGrams,
                     stockAfterGrams: remainingGrams,
                     stockValueBefore: totalCostValue,
-                    stockValueAfter: remainingStockValue,
+                    stockValueAfter: remainingValue,
                     averageCostBefore: averageCostPerGram,
-                    averageCostAfter
+                    averageCostAfter: bulkStock.averageCostPerGram
                 });
 
                 await bulkStock.save({ session });
 
-                // Update packaged product stock
+                // 6. Update product stock.
                 product.stock = newStock;
-
                 await product.save({ session });
 
-                // Create a new packaging batch
+                // 7. Create packaging batch with purchase allocation.
                 const batchNumber =
                     `PK-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
 
@@ -839,7 +962,8 @@ export const updatePackagedStock = async (req, res, next) => {
                     averageCostPerGram,
                     costPerPack,
                     totalPackagingCost,
-                    packagingDate: new Date()
+                    packagingDate: new Date(),
+                    purchaseDeductions
                 }], { session });
 
                 result = {
@@ -849,47 +973,45 @@ export const updatePackagedStock = async (req, res, next) => {
                     newStock,
                     adjustedGrams: totalGramsUsed,
                     adjustedValue: totalPackagingCost,
-                    rawMaterialUpdates: [{
-                        productName: bulkStock.productName,
-                        quantityGrams: totalGramsUsed,
-                        adjustmentValue: totalPackagingCost,
-                        availableGrams: remainingGrams
-                    }],
-                    batch
+                    purchaseDeductions,
+                    batch,
+                    bulkStock
                 };
 
                 return;
             }
 
-            // =================================================
-            // 6. DECREASE PACKAGED STOCK (FIFO)
-            // =================================================
-
+            // 8. DECREASE PACKAGED STOCK.
             let packsToReturn = currentStock - newStock;
 
             const rawStockUpdates = new Map();
+            const rawMaterialUpdates = [];
 
             for (const batch of batches) {
 
-                if (packsToReturn <= 0) {
-                    break;
-                }
+                if (packsToReturn <= 0) break;
 
                 const availablePacks = Number(batch.remainingPacks);
-                const gramsPerPack = Number(batch.gramsPerPack);
+                const batchGramsPerPack = Number(batch.gramsPerPack);
                 const costPerPack = Number(batch.costPerPack);
 
                 if (
-                    !batch.bulkStockId ||
                     !Number.isSafeInteger(availablePacks) ||
                     availablePacks <= 0 ||
-                    !Number.isFinite(gramsPerPack) ||
-                    gramsPerPack <= 0 ||
+                    !Number.isFinite(batchGramsPerPack) ||
+                    batchGramsPerPack <= 0 ||
                     !Number.isFinite(costPerPack) ||
                     costPerPack < 0
                 ) {
                     throw createHttpError(
-                        `Invalid packaging batch data for ${batch.batchNumber}.`,
+                        `Invalid packaging batch: ${batch.batchNumber}.`,
+                        409
+                    );
+                }
+
+                if (!batch.purchaseDeductions?.length) {
+                    throw createHttpError(
+                        `Packaging batch ${batch.batchNumber} has no purchase allocation history. Reconcile this batch before returning stock.`,
                         409
                     );
                 }
@@ -899,20 +1021,93 @@ export const updatePackagedStock = async (req, res, next) => {
                     packsToReturn
                 );
 
-                const returnedGrams =
-                    packsFromBatch * gramsPerPack;
+                const returnedGrams = roundGrams(
+                    packsFromBatch * batchGramsPerPack
+                );
 
                 const returnedValue = roundMoney(
                     packsFromBatch * costPerPack
                 );
 
-                // Reduce remaining packaged stock
-                batch.remainingPacks =
-                    availablePacks - packsFromBatch;
+                // 9. Return grams to original purchases.
+                // Reverse order restores the latest FIFO deduction first.
+                let gramsLeftToReturn = returnedGrams;
+
+                for (
+                    let i = batch.purchaseDeductions.length - 1;
+                    i >= 0 && gramsLeftToReturn > 0;
+                    i--
+                ) {
+                    const deduction = batch.purchaseDeductions[i];
+
+                    const consumed = Number(
+                        deduction.gramsConsumed || 0
+                    );
+
+                    const alreadyReturned = Number(
+                        deduction.gramsReturned || 0
+                    );
+
+                    const outstanding = roundGrams(
+                        consumed - alreadyReturned
+                    );
+
+                    if (outstanding <= 0) continue;
+
+                    const gramsToReturn = Math.min(
+                        outstanding,
+                        gramsLeftToReturn
+                    );
+
+                    const purchase = await BulkPurchase.findById(
+                        deduction.purchaseId
+                    ).session(session);
+
+                    if (!purchase) {
+                        throw createHttpError(
+                            `Original purchase ${deduction.purchaseNumber} not found.`,
+                            404
+                        );
+                    }
+
+                    purchase.remainingGrams = roundGrams(
+                        Number(purchase.remainingGrams || 0) +
+                        gramsToReturn
+                    );
+
+                    if (
+                        purchase.remainingGrams >
+                        Number(purchase.quantityGrams)
+                    ) {
+                        throw createHttpError(
+                            `Returning stock exceeds original purchase quantity for ${purchase.purchaseNumber}.`,
+                            409
+                        );
+                    }
+
+                    deduction.gramsReturned = roundGrams(
+                        alreadyReturned + gramsToReturn
+                    );
+
+                    await purchase.save({ session });
+
+                    gramsLeftToReturn = roundGrams(
+                        gramsLeftToReturn - gramsToReturn
+                    );
+                }
+
+                if (gramsLeftToReturn > 0) {
+                    throw createHttpError(
+                        `Purchase allocation is insufficient to return ${returnedGrams}g for batch ${batch.batchNumber}.`,
+                        409
+                    );
+                }
+
+                // 10. Update packaging batch.
+                batch.remainingPacks = availablePacks - packsFromBatch;
 
                 await batch.save({ session });
 
-                // Group by original BulkStock
                 const bulkStockId = batch.bulkStockId.toString();
 
                 if (!rawStockUpdates.has(bulkStockId)) {
@@ -943,9 +1138,7 @@ export const updatePackagedStock = async (req, res, next) => {
                 );
             }
 
-            // Return raw material to original BulkStock records
-            const rawMaterialUpdates = [];
-
+            // 11. Update original raw stock records.
             for (const update of rawStockUpdates.values()) {
 
                 const bulkStock = await BulkStock.findById(
@@ -954,36 +1147,22 @@ export const updatePackagedStock = async (req, res, next) => {
 
                 if (!bulkStock) {
                     throw createHttpError(
-                        "Original raw material stock record not found.",
+                        "Original raw material stock not found.",
                         404
                     );
                 }
 
                 const stockBeforeGrams = Number(
-                    bulkStock.availableGrams
+                    bulkStock.availableGrams || 0
                 );
 
                 const stockValueBefore = Number(
-                    bulkStock.totalCostValue
+                    bulkStock.totalCostValue || 0
                 );
 
                 const averageCostBefore = Number(
-                    bulkStock.averageCostPerGram
+                    bulkStock.averageCostPerGram || 0
                 );
-
-                if (
-                    !Number.isFinite(stockBeforeGrams) ||
-                    !Number.isFinite(stockValueBefore) ||
-                    !Number.isFinite(averageCostBefore) ||
-                    stockBeforeGrams < 0 ||
-                    stockValueBefore < 0 ||
-                    averageCostBefore < 0
-                ) {
-                    throw createHttpError(
-                        "Invalid raw material stock values.",
-                        409
-                    );
-                }
 
                 const stockAfterGrams = roundGrams(
                     stockBeforeGrams + update.quantityGrams
@@ -1001,13 +1180,12 @@ export const updatePackagedStock = async (req, res, next) => {
                 bulkStock.totalCostValue = stockValueAfter;
                 bulkStock.averageCostPerGram = averageCostAfter;
 
-                // Record raw material return
                 bulkStock.adjustments.push({
                     adjustmentType: "INCREASE",
                     quantityGrams: update.quantityGrams,
                     adjustmentValue: update.adjustmentValue,
                     reason: "STOCK_CORRECTION",
-                    notes: `Returned from packaged inventory. Product: ${product.name}, new packaged stock: ${newStock}.`,
+                    notes: `Returned packaged stock to raw material. Product: ${product.name}.`,
                     stockBeforeGrams,
                     stockAfterGrams,
                     stockValueBefore,
@@ -1026,46 +1204,32 @@ export const updatePackagedStock = async (req, res, next) => {
                 });
             }
 
-            // Synchronize Product stock
+            // 12. Update product stock.
             product.stock = newStock;
-
             await product.save({ session });
-
-            const totalReturnedGrams = rawMaterialUpdates.reduce(
-                (total, item) =>
-                    total + Number(item.quantityGrams),
-                0
-            );
-
-            const totalReturnedValue = rawMaterialUpdates.reduce(
-                (total, item) =>
-                    total + Number(item.adjustmentValue),
-                0
-            );
 
             result = {
                 action: "DECREASE",
                 product,
                 previousStock: currentStock,
                 newStock,
-                adjustedGrams: roundGrams(totalReturnedGrams),
-                adjustedValue: roundMoney(totalReturnedValue),
-                rawMaterialUpdates,
-                batch: null
+                rawMaterialUpdates
             };
         });
 
         return res.status(200).json({
             message:
                 result.action === "INCREASE"
-                    ? "Packaged stock increased and raw material deducted successfully."
+                    ? "Packaged stock increased and purchase-wise raw stock deducted successfully."
                     : result.action === "DECREASE"
-                        ? "Packaged stock decreased and raw material returned successfully."
+                        ? "Packaged stock decreased and original purchase stock restored successfully."
                         : "Packaged stock is already up to date.",
             data: result
         });
 
     } catch (error) {
+
+        console.error("UPDATE PACKAGED STOCK ERROR:", error);
 
         if (error.statusCode) {
             return res.status(error.statusCode).json({

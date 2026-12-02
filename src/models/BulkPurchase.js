@@ -68,7 +68,13 @@ const bulkPurchaseSchema = new mongoose.Schema({
         type: mongoose.Schema.Types.ObjectId,
         ref: "User",
         default: null
-    }
+    },
+    remainingGrams: {
+    type: Number,
+    required: true,
+    default: 0,
+    min: 0
+}
 
 }, {
     timestamps: true

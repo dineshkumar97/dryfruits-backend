@@ -291,6 +291,7 @@ export const createBulkPurchase = async (req, res, next) => {
                 supplierName: supplierName || "",
                 quantityKg: kg,
                 quantityGrams,
+                remainingGrams: quantityGrams,
                 totalPurchaseCost: cost,
                 costPerGram,
                 purchaseDate: parsedDate,
@@ -329,7 +330,6 @@ export const createBulkPurchase = async (req, res, next) => {
 // GET BULK PURCHASE HISTORY
 export const getBulkPurchases = async (req, res, next) => {
     try {
-        // 1. Fetch all bulk purchases
         const purchases = await BulkPurchase.find()
             .sort({
                 purchaseDate: -1,
@@ -337,32 +337,6 @@ export const getBulkPurchases = async (req, res, next) => {
             })
             .lean();
 
-        // 2. Fetch all raw material stock
-        const bulkStocks = await BulkStock.find()
-            .select("productKey availableGrams")
-            .lean();
-
-        // 3. Create lookup using productKey
-        const bulkStockMap = new Map(
-            bulkStocks.map(item => [
-                item.productKey,
-                Number(item.availableGrams || 0)
-            ])
-        );
-
-        // 4. Add availableGrams to each purchase
-        const purchaseData = purchases.map(purchase => {
-
-            const productKey =
-                `${purchase.category.trim().toLowerCase()}::${purchase.productName.trim().toLowerCase()}`;
-
-            return {
-                ...purchase,
-                availableGrams: bulkStockMap.get(productKey) ?? 0
-            };
-        });
-
-        // 5. Return response
         return res.status(200).json({
             message: "Bulk purchases fetched successfully.",
 
@@ -379,10 +353,19 @@ export const getBulkPurchases = async (req, res, next) => {
                     (total, item) =>
                         total + Number(item.totalPurchaseCost || 0),
                     0
+                ),
+
+                totalAvailableGrams: purchases.reduce(
+                    (total, item) =>
+                        total + Number(item.remainingGrams || 0),
+                    0
                 )
             },
 
-            data: purchaseData
+            data: purchases.map(purchase => ({
+                ...purchase,
+                availableGrams: Number(purchase.remainingGrams || 0)
+            }))
         });
 
     } catch (error) {
@@ -392,6 +375,7 @@ export const getBulkPurchases = async (req, res, next) => {
 
 
 // UPDATE BULK PURCHASE
+
 export const updateBulkPurchase = async (req, res, next) => {
     let session;
 
@@ -420,6 +404,8 @@ export const updateBulkPurchase = async (req, res, next) => {
         let updatedBulkStock;
 
         await session.withTransaction(async () => {
+
+            // 1. Find existing purchase.
             const purchase = await BulkPurchase.findById(id)
                 .session(session);
 
@@ -430,6 +416,7 @@ export const updateBulkPurchase = async (req, res, next) => {
                 );
             }
 
+            // 2. Prevent changing product identity.
             if (
                 productName !== undefined &&
                 (
@@ -439,7 +426,7 @@ export const updateBulkPurchase = async (req, res, next) => {
                 )
             ) {
                 throw createHttpError(
-                    "Product name cannot be changed while editing a purchase.",
+                    "Product name cannot be changed.",
                     400
                 );
             }
@@ -453,11 +440,12 @@ export const updateBulkPurchase = async (req, res, next) => {
                 )
             ) {
                 throw createHttpError(
-                    "Category cannot be changed while editing a purchase.",
+                    "Category cannot be changed.",
                     400
                 );
             }
 
+            // 3. Find matching raw stock.
             const productKey = getProductKey(
                 purchase.category,
                 purchase.productName
@@ -469,11 +457,12 @@ export const updateBulkPurchase = async (req, res, next) => {
 
             if (!bulkStock) {
                 throw createHttpError(
-                    "Raw stock record is missing. Purchase cannot be modified safely.",
-                    409
+                    "Raw stock record not found.",
+                    404
                 );
             }
 
+            // 4. Validate quantity and cost.
             const kg = Number(
                 quantityKg !== undefined
                     ? quantityKg
@@ -488,7 +477,7 @@ export const updateBulkPurchase = async (req, res, next) => {
 
             if (!Number.isFinite(kg) || kg <= 0) {
                 throw createHttpError(
-                    "Enter a valid purchase quantity in KG."
+                    "Enter a valid purchase quantity."
                 );
             }
 
@@ -498,29 +487,70 @@ export const updateBulkPurchase = async (req, res, next) => {
                 );
             }
 
-            const parsedDate = purchaseDate !== undefined
-                ? new Date(purchaseDate)
-                : purchase.purchaseDate;
-
-            if (Number.isNaN(parsedDate.getTime())) {
-                throw createHttpError(
-                    "Enter a valid purchase date."
-                );
-            }
-
             const grams = roundGrams(kg * 1000);
 
-            if (grams < 1) {
+            if (!Number.isSafeInteger(grams) || grams <= 0) {
                 throw createHttpError(
-                    "Purchase quantity is too small."
+                    "Invalid purchase quantity in grams."
                 );
             }
+
+            // 5. Calculate previously consumed quantity.
+            const oldQuantityGrams = Number(
+                purchase.quantityGrams
+            );
+
+            const oldRemainingGrams = Number(
+                purchase.remainingGrams
+            );
+
+            if (
+                !Number.isFinite(oldQuantityGrams) ||
+                !Number.isFinite(oldRemainingGrams) ||
+                oldRemainingGrams < 0 ||
+                oldRemainingGrams > oldQuantityGrams
+            ) {
+                throw createHttpError(
+                    "Existing purchase stock is invalid. Reconcile this purchase before editing.",
+                    409
+                );
+            }
+
+            const consumedGrams = roundGrams(
+                oldQuantityGrams - oldRemainingGrams
+            );
+
+            // 6. Do not reduce below already-consumed stock.
+            if (grams < consumedGrams) {
+                throw createHttpError(
+                    `Cannot reduce purchase below consumed quantity. Already consumed: ${consumedGrams}g.`,
+                    400
+                );
+            }
+
+            // 7. Update purchase remaining quantity.
+            const newRemainingGrams = roundGrams(
+                grams - consumedGrams
+            );
 
             purchase.quantityKg = kg;
             purchase.quantityGrams = grams;
+            purchase.remainingGrams = newRemainingGrams;
+
             purchase.totalPurchaseCost = cost;
             purchase.costPerGram = cost / grams;
-            purchase.purchaseDate = parsedDate;
+
+            if (purchaseDate !== undefined) {
+                const parsedDate = new Date(purchaseDate);
+
+                if (Number.isNaN(parsedDate.getTime())) {
+                    throw createHttpError(
+                        "Enter a valid purchase date."
+                    );
+                }
+
+                purchase.purchaseDate = parsedDate;
+            }
 
             if (supplierName !== undefined) {
                 purchase.supplierName = supplierName;
@@ -532,19 +562,66 @@ export const updateBulkPurchase = async (req, res, next) => {
 
             await purchase.save({ session });
 
-            const purchases = await getPurchasesForProduct(
-                purchase.productName,
-                purchase.category,
-                session
+            // 8. Get all purchases for this product.
+            const purchases = await BulkPurchase.find({
+                productName: purchase.productName,
+                category: purchase.category
+            }).session(session);
+
+            // 9. Recalculate total available raw stock.
+            let totalAvailableGrams = 0;
+            let totalRemainingValue = 0;
+
+            for (const item of purchases) {
+
+                const remaining = Number(
+                    item.remainingGrams
+                );
+
+                const itemCostPerGram = Number(
+                    item.costPerGram
+                );
+
+                if (
+                    !Number.isFinite(remaining) ||
+                    remaining < 0 ||
+                    !Number.isFinite(itemCostPerGram) ||
+                    itemCostPerGram < 0
+                ) {
+                    throw createHttpError(
+                        "Invalid purchase stock or cost. Please reconcile inventory.",
+                        409
+                    );
+                }
+
+                totalAvailableGrams += remaining;
+
+                totalRemainingValue +=
+                    remaining * itemCostPerGram;
+            }
+
+            totalAvailableGrams = roundGrams(
+                totalAvailableGrams
             );
 
-            updatedBulkStock = await recalculateBulkStock(
-                bulkStock,
-                purchases,
-                session
+            totalRemainingValue = roundMoney(
+                totalRemainingValue
             );
+
+            // 10. Synchronize BulkStock.
+            bulkStock.availableGrams = totalAvailableGrams;
+
+            bulkStock.totalCostValue = totalRemainingValue;
+
+            bulkStock.averageCostPerGram =
+                totalAvailableGrams > 0
+                    ? totalRemainingValue / totalAvailableGrams
+                    : 0;
+
+            await bulkStock.save({ session });
 
             updatedPurchase = purchase;
+            updatedBulkStock = bulkStock;
         });
 
         return res.status(200).json({
@@ -556,19 +633,25 @@ export const updateBulkPurchase = async (req, res, next) => {
         });
 
     } catch (error) {
+
+        console.error("UPDATE BULK PURCHASE ERROR:", error);
+
         if (error.statusCode) {
             return res.status(error.statusCode).json({
                 message: error.message
             });
         }
 
-        next(error);
+        return next(error);
+
     } finally {
+
         if (session) {
             await session.endSession();
         }
     }
 };
+
 
 
 // DELETE BULK PURCHASE
