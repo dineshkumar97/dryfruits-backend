@@ -2,6 +2,7 @@
 import mongoose from "mongoose";
 import Product from "../models/Product.js";
 import Category from "../models/Category.js";
+import StoreSettings from "../models/StoreSettings.js";
 
 // =====================================
 // COMMON HELPERS
@@ -21,17 +22,116 @@ const allowedShelfLifeUnits = [
     "YEARS"
 ];
 
-const productInformationFields = [
-    "manufacturerName",
-    "manufacturerAddress",
-    "countryOfOrigin",
-    "ingredients",
-    "allergenInformation",
-    "storageInstructions"
-];
-
 const escapeRegex = (value) => {
     return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+};
+
+// =====================================
+// PRODUCT-SPECIFIC INFORMATION
+// =====================================
+
+const normalizeProductInformation = (information = {}) => {
+
+    const shelfLife = information.shelfLife || {};
+
+    return {
+        countryOfOrigin:
+            information.countryOfOrigin ?? "India",
+
+        ingredients:
+            information.ingredients ?? "",
+
+        allergenInformation:
+            information.allergenInformation ?? "",
+
+        // Product Form
+        form:
+            information.form ?? "",
+
+        shelfLife: {
+            value: Number(shelfLife.value ?? 0),
+            unit: shelfLife.unit ?? "MONTHS"
+        },
+
+        storageInstructions:
+            information.storageInstructions ?? ""
+    };
+};
+const validateProductInformation = (information) => {
+
+    if (
+        information === null ||
+        typeof information !== "object" ||
+        Array.isArray(information)
+    ) {
+        return "Invalid product information.";
+    }
+
+    const shelfLife = information.shelfLife || {};
+
+    if (
+        shelfLife.value !== undefined &&
+        (
+            !Number.isFinite(Number(shelfLife.value)) ||
+            Number(shelfLife.value) < 0
+        )
+    ) {
+        return "Shelf life must be zero or greater.";
+    }
+
+    if (
+        shelfLife.unit !== undefined &&
+        !allowedShelfLifeUnits.includes(shelfLife.unit)
+    ) {
+        return "Invalid shelf life unit.";
+    }
+
+    return null;
+};
+
+// =====================================
+// COMMON MANUFACTURER INFORMATION
+// =====================================
+
+const getCommonManufacturerInformation = async () => {
+
+    const settings = await StoreSettings.findOne({
+        isActive: true
+    }).lean();
+
+    return {
+        manufacturerName: settings?.seller?.name || "",
+        manufacturerAddress: settings?.seller?.address || ""
+    };
+};
+
+// =====================================
+// FORMAT PRODUCT RESPONSE
+// =====================================
+
+const formatProductResponse = (
+    product,
+    manufacturerInformation
+) => {
+
+    const productData = product.toObject
+        ? product.toObject()
+        : { ...product };
+
+    // Preserve product-specific information
+    const productInformation =
+        productData.productInformation || {};
+
+    // Add common manufacturer information
+    productData.productInformation = {
+        ...productInformation,
+        manufacturerName:
+            manufacturerInformation.manufacturerName,
+        manufacturerAddress:
+            manufacturerInformation.manufacturerAddress
+    };
+
+    return productData;
 };
 
 // =====================================
@@ -77,66 +177,6 @@ const validateCategory = async (categoryName) => {
         },
         active: true
     });
-};
-
-// =====================================
-// PRODUCT INFORMATION VALIDATION
-// =====================================
-
-const prepareProductInformation = (information = {}) => {
-
-    if (
-        !information ||
-        typeof information !== "object" ||
-        Array.isArray(information)
-    ) {
-        throw new Error("Invalid product information.");
-    }
-
-    const result = {};
-
-    productInformationFields.forEach(field => {
-
-        if (information[field] !== undefined) {
-
-            if (typeof information[field] !== "string") {
-                throw new Error(`${field} must be a string.`);
-            }
-
-            result[field] = information[field].trim();
-        }
-    });
-
-    if (information.shelfLife !== undefined) {
-
-        const shelfLife = information.shelfLife;
-
-        if (
-            !shelfLife ||
-            typeof shelfLife !== "object" ||
-            Array.isArray(shelfLife)
-        ) {
-            throw new Error("Invalid shelf life information.");
-        }
-
-        const value = Number(shelfLife.value);
-        const unit = shelfLife.unit;
-
-        if (
-            !Number.isFinite(value) ||
-            value < 0 ||
-            !allowedShelfLifeUnits.includes(unit)
-        ) {
-            throw new Error("Invalid shelf life value or unit.");
-        }
-
-        result.shelfLife = {
-            value,
-            unit
-        };
-    }
-
-    return result;
 };
 
 // =====================================
@@ -201,6 +241,19 @@ export const createProduct = async (req, res, next) => {
             });
         }
 
+        // Validate product-specific information
+        if (productInformation !== undefined) {
+
+            const informationError =
+                validateProductInformation(productInformation);
+
+            if (informationError) {
+                return res.status(400).json({
+                    message: informationError
+                });
+            }
+        }
+
         // Convert values
         const sellingPrice = Number(price);
         const actualPurchaseCost = Number(purchaseCost);
@@ -260,20 +313,6 @@ export const createProduct = async (req, res, next) => {
             });
         }
 
-        // Prepare product information
-        let preparedInformation = {};
-
-        try {
-            if (productInformation !== undefined) {
-                preparedInformation =
-                    prepareProductInformation(productInformation);
-            }
-        } catch (error) {
-            return res.status(400).json({
-                message: error.message
-            });
-        }
-
         // Create product
         const newProduct = new Product({
 
@@ -292,17 +331,27 @@ export const createProduct = async (req, res, next) => {
 
             active: active ?? true,
 
-            productInformation: preparedInformation
+            // Save individual product information
+            productInformation:
+                normalizeProductInformation(productInformation)
 
         });
 
         await newProduct.save();
 
+        const manufacturerInformation =
+            await getCommonManufacturerInformation();
+
+        const responseProduct = formatProductResponse(
+            newProduct,
+            manufacturerInformation
+        );
+
         return res.status(201).json({
 
             message: "Product created successfully.",
 
-            data: newProduct
+            data: responseProduct
 
         });
 
@@ -332,11 +381,21 @@ export const getProducts = async (req, res, next) => {
             createdAt: -1
         });
 
+        const manufacturerInformation =
+            await getCommonManufacturerInformation();
+
+        const responseProducts = products.map(product =>
+            formatProductResponse(
+                product,
+                manufacturerInformation
+            )
+        );
+
         return res.status(200).json({
 
             message: "Products fetched successfully.",
 
-            data: products
+            data: responseProducts
 
         });
 
@@ -359,11 +418,21 @@ export const getAdminProducts = async (req, res, next) => {
                 createdAt: -1
             });
 
+        const manufacturerInformation =
+            await getCommonManufacturerInformation();
+
+        const responseProducts = products.map(product =>
+            formatProductResponse(
+                product,
+                manufacturerInformation
+            )
+        );
+
         return res.status(200).json({
 
             message: "Products fetched successfully.",
 
-            data: products
+            data: responseProducts
 
         });
 
@@ -409,11 +478,19 @@ export const getProductById = async (req, res, next) => {
             });
         }
 
+        const manufacturerInformation =
+            await getCommonManufacturerInformation();
+
+        const responseProduct = formatProductResponse(
+            product,
+            manufacturerInformation
+        );
+
         return res.status(200).json({
 
             message: "Product fetched successfully.",
 
-            data: product
+            data: responseProduct
 
         });
 
@@ -531,6 +608,37 @@ export const updateProduct = async (req, res, next) => {
             product.active = active;
         }
 
+        // Update product-specific information
+        if (productInformation !== undefined) {
+
+            const informationError =
+                validateProductInformation(productInformation);
+
+            if (informationError) {
+                return res.status(400).json({
+                    message: informationError
+                });
+            }
+
+            const existingInformation =
+                product.productInformation?.toObject?.() || {};
+
+            const existingShelfLife =
+                existingInformation.shelfLife || {};
+
+            const updatedInformation =
+                normalizeProductInformation({
+                    ...existingInformation,
+                    ...productInformation,
+                    shelfLife: {
+                        ...existingShelfLife,
+                        ...(productInformation.shelfLife || {})
+                    }
+                });
+
+            product.productInformation = updatedInformation;
+        }
+
         // Validate prices
         if (
             !Number.isFinite(product.price) ||
@@ -555,45 +663,6 @@ export const updateProduct = async (req, res, next) => {
             });
         }
 
-        // Update product information
-        if (productInformation !== undefined) {
-
-            let preparedInformation;
-
-            try {
-
-                const existingInformation =
-                    product.productInformation?.toObject
-                        ? product.productInformation.toObject()
-                        : product.productInformation || {};
-
-                const incomingInformation =
-                    prepareProductInformation(productInformation);
-
-                const existingShelfLife = existingInformation.shelfLife
-                    ? {
-                        value: existingInformation.shelfLife.value,
-                        unit: existingInformation.shelfLife.unit
-                    }
-                    : undefined;
-
-                preparedInformation = {
-                    ...existingInformation,
-                    ...incomingInformation,
-                    shelfLife: incomingInformation.shelfLife ??
-                        existingShelfLife
-                };
-
-            } catch (error) {
-
-                return res.status(400).json({
-                    message: error.message
-                });
-            }
-
-            product.productInformation = preparedInformation;
-        }
-
         // Duplicate check during update
         const duplicateProduct = await findDuplicateProduct({
 
@@ -612,11 +681,19 @@ export const updateProduct = async (req, res, next) => {
 
         await product.save();
 
+        const manufacturerInformation =
+            await getCommonManufacturerInformation();
+
+        const responseProduct = formatProductResponse(
+            product,
+            manufacturerInformation
+        );
+
         return res.status(200).json({
 
             message: "Product updated successfully.",
 
-            data: product
+            data: responseProduct
 
         });
 

@@ -1,7 +1,7 @@
 
 import StoreSettings from "../models/StoreSettings.js";
 
-// Get Store Settings
+// GET STORE SETTINGS
 export const getStoreSettings = async (req, res) => {
   try {
     let settings = await StoreSettings.findOne({ isActive: true });
@@ -21,20 +21,22 @@ export const getStoreSettings = async (req, res) => {
 
     return res.status(500).json({
       success: false,
-      message: "Failed to fetch store settings"
+      message: "Failed to fetch store settings",
+      error: error.message
     });
   }
 };
 
 
-// Update Store Settings
+// UPDATE STORE SETTINGS
 export const updateStoreSettings = async (req, res) => {
   try {
     const {
       storeName,
       disclaimer,
       customerCare,
-      seller
+      seller,
+      productInformation
     } = req.body;
 
     let settings = await StoreSettings.findOne({ isActive: true });
@@ -43,14 +45,17 @@ export const updateStoreSettings = async (req, res) => {
       settings = new StoreSettings({});
     }
 
+    // STORE INFORMATION
     if (storeName !== undefined) {
       settings.storeName = storeName;
     }
 
+    // DISCLAIMER
     if (disclaimer !== undefined) {
       settings.disclaimer = disclaimer;
     }
 
+    // CUSTOMER CARE
     if (customerCare !== undefined) {
       settings.customerCare = {
         ...settings.customerCare?.toObject?.(),
@@ -58,10 +63,30 @@ export const updateStoreSettings = async (req, res) => {
       };
     }
 
+    // SELLER INFORMATION
     if (seller !== undefined) {
       settings.seller = {
         ...settings.seller?.toObject?.(),
         ...seller
+      };
+    }
+
+    // COMMON PRODUCT INFORMATION
+    if (productInformation !== undefined) {
+      const existingProductInfo =
+        settings.productInformation?.toObject?.() || {};
+
+      const existingShelfLife =
+        settings.productInformation?.shelfLife?.toObject?.() || {};
+
+      settings.productInformation = {
+        ...existingProductInfo,
+        ...productInformation,
+
+        shelfLife: {
+          ...existingShelfLife,
+          ...(productInformation.shelfLife || {})
+        }
       };
     }
 
@@ -78,7 +103,9 @@ export const updateStoreSettings = async (req, res) => {
 
     return res.status(500).json({
       success: false,
-      message: "Failed to update store settings"
+      message: "Failed to update store settings",
+      error: error.message
     });
   }
 };
+  

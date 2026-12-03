@@ -3,7 +3,7 @@ import mongoose from "mongoose";
 
 const productSchema = new mongoose.Schema({
 
-    // Product Information
+    // Basic Product Information
     name: {
         type: String,
         required: true,
@@ -31,13 +31,7 @@ const productSchema = new mongoose.Schema({
     weight: {
         type: String,
         required: true,
-        enum: [
-            "50g",
-            "100g",
-            "250g",
-            "500g",
-            "1kg"
-        ],
+        enum: ["50g", "100g", "250g", "500g", "1kg"],
         default: "250g"
     },
 
@@ -47,11 +41,13 @@ const productSchema = new mongoose.Schema({
         required: true,
         min: 1
     },
+
     purchaseCost: {
         type: Number,
         min: 0,
         default: 0
     },
+
     oldPrice: {
         type: Number,
         required: true,
@@ -77,21 +73,9 @@ const productSchema = new mongoose.Schema({
         type: Boolean,
         default: true
     },
-    // Additional Product Information
-    // Additional Product Information
+
+    // Product-Specific Information
     productInformation: {
-        manufacturerName: {
-            type: String,
-            default: "",
-            trim: true
-        },
-
-        manufacturerAddress: {
-            type: String,
-            default: "",
-            trim: true
-        },
-
         countryOfOrigin: {
             type: String,
             default: "India",
@@ -110,6 +94,13 @@ const productSchema = new mongoose.Schema({
             trim: true
         },
 
+        // Product Form
+        form: {
+            type: String,
+            default: "",
+            trim: true
+        },
+
         shelfLife: {
             value: {
                 type: Number,
@@ -119,7 +110,7 @@ const productSchema = new mongoose.Schema({
             unit: {
                 type: String,
                 enum: ["DAYS", "MONTHS", "YEARS"],
-                default: "DAYS"
+                default: "MONTHS"
             }
         },
 
@@ -128,11 +119,11 @@ const productSchema = new mongoose.Schema({
             default: "",
             trim: true
         }
-    },
+    }
+
 }, {
     timestamps: true
 });
-
 
 // Product Indexes
 productSchema.index({
@@ -144,11 +135,7 @@ productSchema.index({
     name: 1
 });
 
-
 // Export Product Model
-const Product = mongoose.model(
-    "Product",
-    productSchema
-);
+const Product = mongoose.model("Product", productSchema);
 
 export default Product;
