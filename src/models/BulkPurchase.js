@@ -51,6 +51,11 @@ const bulkPurchaseSchema = new mongoose.Schema({
         required: true,
         min: 0
     },
+     costPerKg: {
+        type: Number,
+        required: true,
+        min: 0
+    },
 
     purchaseDate: {
         type: Date,

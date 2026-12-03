@@ -8,7 +8,7 @@ import PackagingBatch from "../models/PackagingBatch.js";
 const WEIGHT_IN_GRAMS = {
     "50g": 50,
     "100g": 100,
-    "250g": 250,
+    "200g": 200,
     "500g": 500,
     "1kg": 1000
 };

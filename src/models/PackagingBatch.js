@@ -37,7 +37,7 @@ const packagingBatchSchema = new mongoose.Schema({
     weight: {
         type: String,
         required: true,
-        enum: ["50g", "100g", "250g", "500g", "1kg"]
+        enum: ["50g", "100g", "200g", "500g", "1kg"]
     },
 
     gramsPerPack: {

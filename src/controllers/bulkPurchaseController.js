@@ -239,6 +239,7 @@ export const createBulkPurchase = async (req, res, next) => {
         );
 
         const costPerGram = cost / quantityGrams;
+        const costPerKg = cost / kg;
 
         const purchaseNumber =
             `BP-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
@@ -278,7 +279,8 @@ export const createBulkPurchase = async (req, res, next) => {
                     productKey,
                     availableGrams: quantityGrams,
                     totalCostValue: roundMoney(cost),
-                    averageCostPerGram: costPerGram
+                    averageCostPerGram: costPerGram,
+                    averageCostPerKg: costPerKg,
                 }], { session });
 
                 bulkStock = newStock;
@@ -294,6 +296,7 @@ export const createBulkPurchase = async (req, res, next) => {
                 remainingGrams: quantityGrams,
                 totalPurchaseCost: cost,
                 costPerGram,
+                costPerKg,
                 purchaseDate: parsedDate,
                 notes: notes || "",
                 createdBy: req.user?.id || req.user?._id || null
@@ -539,6 +542,7 @@ export const updateBulkPurchase = async (req, res, next) => {
 
             purchase.totalPurchaseCost = cost;
             purchase.costPerGram = cost / grams;
+            purchase.costPerKg = cost / kg;
 
             if (purchaseDate !== undefined) {
                 const parsedDate = new Date(purchaseDate);

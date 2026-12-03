@@ -31,8 +31,8 @@ const productSchema = new mongoose.Schema({
     weight: {
         type: String,
         required: true,
-        enum: ["50g", "100g", "250g", "500g", "1kg"],
-        default: "250g"
+        enum: ["50g", "100g", "200g", "500g", "1kg"],
+        default: "200g"
     },
 
     // Pricing

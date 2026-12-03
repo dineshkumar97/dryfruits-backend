@@ -11,7 +11,7 @@ import StoreSettings from "../models/StoreSettings.js";
 const allowedWeights = [
     "50g",
     "100g",
-    "250g",
+    "200g",
     "500g",
     "1kg"
 ];
