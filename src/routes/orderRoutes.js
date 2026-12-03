@@ -8,7 +8,8 @@ import {
   getOrderById,
   getRegisteredCustomers,
   getAdminReports,
-  getAdminStockSummary
+  getAdminStockSummary,
+  cancelCustomerOrder
 } from '../controllers/orderController.js';
 import verifyToken, {
   authorizeRoles
@@ -44,6 +45,13 @@ router.get(
 
 // Customer: Get logged-in customer orders
 router.get('/my-orders', verifyToken, getMyOrders);
+// Customer: Cancel order (only Confirmed orders)
+router.put(
+  '/:orderId/cancel',
+  verifyToken,
+  authorizeRoles('CUSTOMER'),
+  cancelCustomerOrder
+);
 
 // Admin: Update order status
 router.put(

@@ -681,6 +681,140 @@ export const getMyOrders = async (req, res) => {
   }
 };
 
+
+// =====================================
+// CUSTOMER: CANCEL ORDER
+// =====================================
+
+export const cancelCustomerOrder = async (req, res) => {
+  const session = await mongoose.startSession();
+
+  let cancelledOrder;
+
+  try {
+    const { reason, additionalComments = '' } = req.body;
+
+    // 1. Validate login
+    if (!req.user?.id) {
+      return res.status(401).json({
+        success: false,
+        message: 'Please log in to cancel your order.'
+      });
+    }
+
+    // 2. Validate cancellation reason
+    if (
+      typeof reason !== 'string' ||
+      !reason.trim() ||
+      reason.trim().length > 500
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please provide a valid cancellation reason.'
+      });
+    }
+
+    if (
+      typeof additionalComments !== 'string' ||
+      additionalComments.length > 1000
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Additional comments cannot exceed 1000 characters.'
+      });
+    }
+
+    await session.withTransaction(async () => {
+
+      // 3. Find order belonging to logged-in customer
+      const order = await Order.findOne({
+        orderId: req.params.orderId,
+        userId: req.user.id
+      }).session(session);
+
+      if (!order) {
+        const error = new Error('Order not found.');
+        error.statusCode = 404;
+        throw error;
+      }
+
+      // 4. Allow cancellation only for Confirmed orders
+      if (order.status === 'Cancelled') {
+        const error = new Error('This order is already cancelled.');
+        error.statusCode = 400;
+        throw error;
+      }
+
+      if (order.status !== 'Confirmed') {
+        const error = new Error(
+          'This order cannot be cancelled because processing has started.'
+        );
+
+        error.statusCode = 400;
+        throw error;
+      }
+
+      // 5. Atomically update order status
+      const updatedOrder = await Order.findOneAndUpdate(
+        {
+          _id: order._id,
+          userId: req.user.id,
+          status: 'Confirmed'
+        },
+        {
+          $set: {
+            status: 'Cancelled',
+            'cancellation.reason': reason.trim(),
+            'cancellation.additionalComments':
+              additionalComments.trim(),
+            'cancellation.cancelledBy': 'CUSTOMER',
+            'cancellation.cancelledAt': new Date()
+          }
+        },
+        {
+          new: true,
+          session
+        }
+      );
+
+      if (!updatedOrder) {
+        const error = new Error(
+          'Order status changed. Please refresh and try again.'
+        );
+
+        error.statusCode = 409;
+        throw error;
+      }
+
+      // 6. Restore product and packaging batch stock
+      await restoreOrderStock(updatedOrder, session);
+
+      cancelledOrder = updatedOrder;
+    });
+
+    // 7. Success response
+    return res.status(200).json({
+      success: true,
+      message: 'Order cancelled successfully. Product and packaging stock restored.',
+      order: cancelledOrder
+    });
+
+  } catch (error) {
+    console.error('Customer cancellation error:', error);
+
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.statusCode
+        ? error.message
+        : 'Unable to cancel your order.'
+    });
+
+  } finally {
+    await session.endSession();
+  }
+};
+
+
 // =====================================
 // GET SINGLE ORDER
 // =====================================
@@ -902,26 +1036,26 @@ export const getRegisteredCustomers = async (req, res) => {
     );
 
     // 3. Calculate total revenue
-   const revenueResult = await Order.aggregate([
-  {
-    $match: {
-      status: 'Delivered'
-    }
-  },
-  {
-    $group: {
-      _id: null,
-      totalRevenue: {
-        $sum: '$totalAmount'
+    const revenueResult = await Order.aggregate([
+      {
+        $match: {
+          status: 'Delivered'
+        }
+      },
+      {
+        $group: {
+          _id: null,
+          totalRevenue: {
+            $sum: '$totalAmount'
+          }
+        }
       }
-    }
-  }
-]);
+    ]);
 
-const totalRevenue =
-  revenueResult.length > 0
-    ? revenueResult[0].totalRevenue
-    : 0;
+    const totalRevenue =
+      revenueResult.length > 0
+        ? revenueResult[0].totalRevenue
+        : 0;
 
     // 4. Send response
     return res.status(200).json({
