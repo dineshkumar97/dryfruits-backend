@@ -10,6 +10,20 @@ const bulkPurchaseSchema = new mongoose.Schema({
         trim: true
     },
 
+    // Shared invoice number for multiple products
+    invoiceNumber: {
+        type: String,
+        default: "",
+        trim: true
+    },
+
+    // Groups products purchased under the same invoice
+    purchaseGroupId: {
+        type: String,
+        default: "",
+        trim: true
+    },
+
     productName: {
         type: String,
         required: true,
@@ -37,7 +51,7 @@ const bulkPurchaseSchema = new mongoose.Schema({
     quantityGrams: {
         type: Number,
         required: true,
-         min: 0.01
+        min: 0.01
     },
 
     totalPurchaseCost: {
@@ -51,7 +65,8 @@ const bulkPurchaseSchema = new mongoose.Schema({
         required: true,
         min: 0
     },
-     costPerKg: {
+
+    costPerKg: {
         type: Number,
         required: true,
         min: 0
@@ -74,12 +89,13 @@ const bulkPurchaseSchema = new mongoose.Schema({
         ref: "User",
         default: null
     },
+
     remainingGrams: {
-    type: Number,
-    required: true,
-    default: 0,
-    min: 0
-}
+        type: Number,
+        required: true,
+        default: 0,
+        min: 0
+    }
 
 }, {
     timestamps: true
@@ -89,6 +105,11 @@ bulkPurchaseSchema.index({
     productName: 1,
     category: 1,
     purchaseDate: -1
+});
+
+// Find all product entries belonging to one invoice
+bulkPurchaseSchema.index({
+    purchaseGroupId: 1
 });
 
 const BulkPurchase = mongoose.model(

@@ -1,8 +1,8 @@
-
 import express from "express";
 
 import {
     createBulkPurchase,
+    createMultipleBulkPurchases,
     getBulkPurchases,
     updateBulkPurchase,
     deleteBulkPurchase
@@ -20,13 +20,19 @@ router.use(
     authorizeRoles("ADMIN")
 );
 
-// BULK PURCHASE ROUTES
+// SINGLE PRODUCT PURCHASE - EXISTING
 router.post("/", createBulkPurchase);
 
+// MULTIPLE PRODUCT PURCHASE - NEW
+router.post("/multiple", createMultipleBulkPurchases);
+
+// PURCHASE HISTORY
 router.get("/", getBulkPurchases);
 
+// UPDATE PURCHASE
 router.put("/:id", updateBulkPurchase);
 
+// DELETE PURCHASE
 router.delete("/:id", deleteBulkPurchase);
 
 export default router;

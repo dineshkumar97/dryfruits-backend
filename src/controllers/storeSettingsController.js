@@ -29,6 +29,7 @@ export const getStoreSettings = async (req, res) => {
 
 
 // UPDATE STORE SETTINGS
+
 export const updateStoreSettings = async (req, res) => {
   try {
     const {
@@ -36,6 +37,7 @@ export const updateStoreSettings = async (req, res) => {
       disclaimer,
       customerCare,
       seller,
+      charges,
       productInformation
     } = req.body;
 
@@ -68,6 +70,17 @@ export const updateStoreSettings = async (req, res) => {
       settings.seller = {
         ...settings.seller?.toObject?.(),
         ...seller
+      };
+    }
+
+    // DELIVERY & ORDER CHARGES
+    if (charges !== undefined) {
+      const existingCharges =
+        settings.charges?.toObject?.() || {};
+
+      settings.charges = {
+        ...existingCharges,
+        ...charges
       };
     }
 
@@ -108,4 +121,5 @@ export const updateStoreSettings = async (req, res) => {
     });
   }
 };
+
   

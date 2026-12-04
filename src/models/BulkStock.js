@@ -132,7 +132,14 @@ const bulkStockSchema = new mongoose.Schema({
     adjustments: {
         type: [stockAdjustmentSchema],
         default: []
-    }
+    },
+    
+    averageCostPerKg: {
+    type: Number,
+    required: true,
+    min: 0,
+    default: 0
+},
 
 }, {
     timestamps: true

@@ -33,57 +33,72 @@ const roundGrams = (value) =>
 // =====================================
 
 
+
 export const getInventory = async (req, res, next) => {
     try {
         const inventory = await PackagingBatch.aggregate([
-            // Group packaging batches by product
             {
                 $group: {
                     _id: "$productId",
 
-                    productName: {
-                        $first: "$productName"
-                    },
+                    productName: { $first: "$productName" },
+                    category: { $first: "$category" },
+                    weight: { $first: "$weight" },
 
-                    category: {
-                        $first: "$category"
-                    },
-
-                    weight: {
-                        $first: "$weight"
-                    },
-
+                    // Original packaged quantity
                     totalPacks: {
-                        $sum: "$numberOfPacks"
+                        $sum: { $ifNull: ["$numberOfPacks", 0] }
                     },
 
+                    // Currently available quantity
                     availablePacks: {
-                        $sum: "$remainingPacks"
+                        $sum: { $ifNull: ["$remainingPacks", 0] }
                     },
 
-                    // Calculate total available weight from all batches
+                    // Returned to raw material
+                    returnedPacks: {
+                        $sum: { $ifNull: ["$returnedPacks", 0] }
+                    },
+
+                    // Sold or otherwise removed
+                    soldOrRemovedPacks: {
+                        $sum: {
+                            $max: [
+                                0,
+                                {
+                                    $subtract: [
+                                        {
+                                            $subtract: [
+                                                { $ifNull: ["$numberOfPacks", 0] },
+                                                { $ifNull: ["$remainingPacks", 0] }
+                                            ]
+                                        },
+                                        { $ifNull: ["$returnedPacks", 0] }
+                                    ]
+                                }
+                            ]
+                        }
+                    },
+
                     totalAvailableGrams: {
                         $sum: {
                             $multiply: [
-                                "$remainingPacks",
-                                "$gramsPerPack"
+                                { $ifNull: ["$remainingPacks", 0] },
+                                { $ifNull: ["$gramsPerPack", 0] }
                             ]
                         }
                     },
 
                     totalPackagingCost: {
-                        $sum: "$totalPackagingCost"
+                        $sum: { $ifNull: ["$totalPackagingCost", 0] }
                     },
 
-                    batchCount: {
-                        $sum: 1
-                    },
+                    batchCount: { $sum: 1 },
 
                     latestPackagingDate: {
                         $max: "$packagingDate"
                     },
 
-                    // Preserve all packaging batch details
                     productInventoryDetails: {
                         $push: {
                             _id: "$_id",
@@ -96,6 +111,25 @@ export const getInventory = async (req, res, next) => {
                             gramsPerPack: "$gramsPerPack",
                             numberOfPacks: "$numberOfPacks",
                             remainingPacks: "$remainingPacks",
+                            returnedPacks: {
+                                $ifNull: ["$returnedPacks", 0]
+                            },
+                            soldOrRemovedPacks: {
+                                $max: [
+                                    0,
+                                    {
+                                        $subtract: [
+                                            {
+                                                $subtract: [
+                                                    { $ifNull: ["$numberOfPacks", 0] },
+                                                    { $ifNull: ["$remainingPacks", 0] }
+                                                ]
+                                            },
+                                            { $ifNull: ["$returnedPacks", 0] }
+                                        ]
+                                    }
+                                ]
+                            },
                             totalGramsUsed: "$totalGramsUsed",
                             averageCostPerGram: "$averageCostPerGram",
                             costPerPack: "$costPerPack",
@@ -108,7 +142,6 @@ export const getInventory = async (req, res, next) => {
                 }
             },
 
-            // Match product details
             {
                 $lookup: {
                     from: Product.collection.name,
@@ -125,7 +158,6 @@ export const getInventory = async (req, res, next) => {
                 }
             },
 
-            // Prepare final inventory response
             {
                 $project: {
                     _id: 1,
@@ -135,15 +167,21 @@ export const getInventory = async (req, res, next) => {
 
                     totalPacks: 1,
                     availablePacks: 1,
+                    returnedPacks: 1,
+                    soldOrRemovedPacks: 1,
+
                     totalAvailableGrams: 1,
                     totalPackagingCost: 1,
                     batchCount: 1,
                     latestPackagingDate: 1,
-
                     productInventoryDetails: 1,
 
                     sellingPrice: {
                         $ifNull: ["$product.price", 0]
+                    },
+
+                    oldPrice: {
+                        $ifNull: ["$product.oldPrice", 0]
                     },
 
                     purchaseCost: {
@@ -152,9 +190,7 @@ export const getInventory = async (req, res, next) => {
 
                     status: {
                         $cond: [
-                            {
-                                $gt: ["$availablePacks", 0]
-                            },
+                            { $gt: ["$availablePacks", 0] },
                             "IN_STOCK",
                             "OUT_OF_STOCK"
                         ]
@@ -169,38 +205,36 @@ export const getInventory = async (req, res, next) => {
             }
         ]);
 
-        // Inventory summary
+        const summary = inventory.reduce(
+            (total, item) => {
+                total.totalProducts += 1;
+                total.totalPacks += Number(item.totalPacks || 0);
+                total.totalAvailablePacks += Number(item.availablePacks || 0);
+                total.totalReturnedPacks += Number(item.returnedPacks || 0);
+                total.totalSoldOrRemovedPacks += Number(
+                    item.soldOrRemovedPacks || 0
+                );
+                total.totalAvailableGrams += Number(
+                    item.totalAvailableGrams || 0
+                );
+                total.totalBatches += Number(item.batchCount || 0);
+
+                return total;
+            },
+            {
+                totalProducts: 0,
+                totalPacks: 0,
+                totalAvailablePacks: 0,
+                totalReturnedPacks: 0,
+                totalSoldOrRemovedPacks: 0,
+                totalAvailableGrams: 0,
+                totalBatches: 0
+            }
+        );
+
         return res.status(200).json({
             message: "Packaged inventory fetched successfully.",
-
-            summary: {
-                totalProducts: inventory.length,
-
-                totalPacks: inventory.reduce(
-                    (total, item) =>
-                        total + Number(item.totalPacks || 0),
-                    0
-                ),
-
-                totalAvailablePacks: inventory.reduce(
-                    (total, item) =>
-                        total + Number(item.availablePacks || 0),
-                    0
-                ),
-
-                totalAvailableGrams: inventory.reduce(
-                    (total, item) =>
-                        total + Number(item.totalAvailableGrams || 0),
-                    0
-                ),
-
-                totalBatches: inventory.reduce(
-                    (total, item) =>
-                        total + Number(item.batchCount || 0),
-                    0
-                )
-            },
-
+            summary,
             data: inventory
         });
 
@@ -1106,8 +1140,10 @@ export const updatePackagedStock = async (req, res, next) => {
                 // 10. Update packaging batch.
                 batch.remainingPacks = availablePacks - packsFromBatch;
 
-                await batch.save({ session });
+                batch.returnedPacks = Number(batch.returnedPacks || 0)
+                    + packsFromBatch;
 
+                await batch.save({ session });
                 const bulkStockId = batch.bulkStockId.toString();
 
                 if (!rawStockUpdates.has(bulkStockId)) {

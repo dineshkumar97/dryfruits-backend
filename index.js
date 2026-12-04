@@ -224,3 +224,23 @@ if (process.env.NODE_ENV !== "production") {
       );
     });
 }
+
+
+
+
+
+/*
+
+db.orders.deleteMany({});
+db.bulkpurchases.deleteMany({});
+db.bulkstocks.deleteMany({});
+db.packagingbatches.deleteMany({});
+db.userdetails.deleteMany({ role: "CUSTOMER" });
+db.products.updateMany({},{
+    $set: {
+      stock: 0
+    }
+  }); 
+
+  */
+ 

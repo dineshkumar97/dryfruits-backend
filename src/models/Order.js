@@ -18,6 +18,14 @@ const batchAllocationSchema = new mongoose.Schema({
         type: Number,
         required: true,
         min: 1
+    },
+
+    // Historical packaging cost per packet
+    costPerPack: {
+        type: Number,
+        required: true,
+        min: 0,
+        default: 0
     }
 }, { _id: false });
 
@@ -29,6 +37,7 @@ const orderItemSchema = new mongoose.Schema({
         trim: true,
         default: 'Uncategorized'
     },
+
     productId: {
         type: String,
         required: true
@@ -70,6 +79,22 @@ const orderItemSchema = new mongoose.Schema({
     batchAllocations: {
         type: [batchAllocationSchema],
         default: []
+    },
+
+    // Historical purchase cost snapshot
+    purchaseCost: {
+        type: Number,
+        required: true,
+        min: 0,
+        default: 0
+    },
+
+    // Total purchase cost for this order item
+    totalPurchaseCost: {
+        type: Number,
+        required: true,
+        min: 0,
+        default: 0
     }
 
 }, { _id: false });
@@ -159,15 +184,20 @@ const orderSchema = new mongoose.Schema({
 
     deliveryBaseCharge: {
         type: Number,
-        default: 12,
+        default: 0,
         min: 0
     },
 
     deliveryDiscount: {
         type: Number,
-        default: 12,
+        default: 0,
         min: 0
     },
+    freeDeliveryMinimum: {
+    type: Number,
+    default: 0,
+    min: 0
+},
 
     deliveryCharge: {
         type: Number,
@@ -177,7 +207,7 @@ const orderSchema = new mongoose.Schema({
 
     handlingCharge: {
         type: Number,
-        default: 2,
+        default: 0,
         min: 0
     },
 

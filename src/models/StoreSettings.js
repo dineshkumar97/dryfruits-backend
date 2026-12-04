@@ -87,7 +87,32 @@ const storeSettingsSchema = new mongoose.Schema(
                 trim: true
             }
         },
+        // Delivery & Order Charges
+        charges: {
+            deliveryBaseCharge: {
+                type: Number,
+                default: 0,
+                min: 0
+            },
 
+            deliveryDiscount: {
+                type: Number,
+                default: 0,
+                min: 0
+            },
+
+            handlingCharge: {
+                type: Number,
+                default: 0,
+                min: 0
+            },
+
+            freeDeliveryMinimum: {
+                type: Number,
+                default: 0,
+                min: 0
+            }
+        },
         isActive: {
             type: Boolean,
             default: true

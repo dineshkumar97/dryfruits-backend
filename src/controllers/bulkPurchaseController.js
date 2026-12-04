@@ -4,6 +4,10 @@ import BulkPurchase from "../models/BulkPurchase.js";
 import BulkStock from "../models/BulkStock.js";
 import PackagingBatch from "../models/PackagingBatch.js";
 
+// =====================================================
+// COMMON HELPERS
+// =====================================================
+
 const getProductKey = (category, productName) =>
     `${category.trim().toLowerCase()}::${productName.trim().toLowerCase()}`;
 
@@ -22,6 +26,9 @@ const roundMoney = (value) =>
 const roundGrams = (value) =>
     Math.round((value + Number.EPSILON) * 1000) / 1000;
 
+const generatePurchaseNumber = () =>
+    `BP-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
+
 const getPurchasesForProduct = async (
     productName,
     category,
@@ -39,8 +46,12 @@ const getPurchasesForProduct = async (
     }).session(session);
 };
 
-// Recalculate raw stock while preserving historical packaging
-// and inventory adjustment records.
+
+// =====================================================
+// RECALCULATE BULK STOCK
+// PRESERVES PACKAGING AND ADJUSTMENT HISTORY
+// =====================================================
+
 const recalculateBulkStock = async (
     bulkStock,
     purchases,
@@ -171,7 +182,12 @@ const recalculateBulkStock = async (
 };
 
 
-// CREATE BULK PURCHASE
+// =====================================================
+// CREATE SINGLE BULK PURCHASE
+// EXISTING API - PRESERVED
+// POST /bulk-purchase
+// =====================================================
+
 export const createBulkPurchase = async (req, res, next) => {
     let session;
 
@@ -180,6 +196,7 @@ export const createBulkPurchase = async (req, res, next) => {
             productName,
             category,
             supplierName,
+            invoiceNumber,
             quantityKg,
             totalPurchaseCost,
             purchaseDate,
@@ -212,6 +229,36 @@ export const createBulkPurchase = async (req, res, next) => {
             });
         }
 
+        if (
+            supplierName !== undefined &&
+            typeof supplierName !== "string"
+        ) {
+            return res.status(400).json({
+                message: "Supplier name must be text."
+            });
+        }
+
+        if (
+            invoiceNumber !== undefined &&
+            typeof invoiceNumber !== "string"
+        ) {
+            return res.status(400).json({
+                message: "Invoice number must be text."
+            });
+        }
+
+        if (notes !== undefined && typeof notes !== "string") {
+            return res.status(400).json({
+                message: "Notes must be text."
+            });
+        }
+
+        if (typeof notes === "string" && notes.length > 500) {
+            return res.status(400).json({
+                message: "Notes cannot exceed 500 characters."
+            });
+        }
+
         const parsedDate = purchaseDate
             ? new Date(purchaseDate)
             : new Date();
@@ -224,9 +271,12 @@ export const createBulkPurchase = async (req, res, next) => {
 
         const quantityGrams = roundGrams(kg * 1000);
 
-        if (quantityGrams < 1) {
+        if (
+            !Number.isSafeInteger(quantityGrams) ||
+            quantityGrams < 1
+        ) {
             return res.status(400).json({
-                message: "Purchase quantity is too small."
+                message: "Purchase quantity is too small or invalid."
             });
         }
 
@@ -241,8 +291,7 @@ export const createBulkPurchase = async (req, res, next) => {
         const costPerGram = cost / quantityGrams;
         const costPerKg = cost / kg;
 
-        const purchaseNumber =
-            `BP-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
+        const purchaseNumber = generatePurchaseNumber();
 
         session = await mongoose.startSession();
 
@@ -271,7 +320,11 @@ export const createBulkPurchase = async (req, res, next) => {
                 bulkStock.averageCostPerGram =
                     newTotalCost / newAvailableGrams;
 
+                bulkStock.averageCostPerKg =
+                    bulkStock.averageCostPerGram * 1000;
+
                 await bulkStock.save({ session });
+
             } else {
                 const [newStock] = await BulkStock.create([{
                     productName: normalizedName,
@@ -280,7 +333,7 @@ export const createBulkPurchase = async (req, res, next) => {
                     availableGrams: quantityGrams,
                     totalCostValue: roundMoney(cost),
                     averageCostPerGram: costPerGram,
-                    averageCostPerKg: costPerKg,
+                    averageCostPerKg: costPerKg
                 }], { session });
 
                 bulkStock = newStock;
@@ -288,17 +341,24 @@ export const createBulkPurchase = async (req, res, next) => {
 
             const [purchase] = await BulkPurchase.create([{
                 purchaseNumber,
+                invoiceNumber: (invoiceNumber || "").trim(),
+                purchaseGroupId: "",
+
                 productName: normalizedName,
                 category: normalizedCategory,
-                supplierName: supplierName || "",
-                quantityKg: kg,
+                supplierName: (supplierName || "").trim(),
+
+                quantityKg,
                 quantityGrams,
                 remainingGrams: quantityGrams,
+
                 totalPurchaseCost: cost,
                 costPerGram,
                 costPerKg,
+
                 purchaseDate: parsedDate,
-                notes: notes || "",
+                notes: (notes || "").trim(),
+
                 createdBy: req.user?.id || req.user?._id || null
             }], { session });
 
@@ -322,6 +382,7 @@ export const createBulkPurchase = async (req, res, next) => {
         }
 
         next(error);
+
     } finally {
         if (session) {
             await session.endSession();
@@ -330,7 +391,296 @@ export const createBulkPurchase = async (req, res, next) => {
 };
 
 
+// =====================================================
+// CREATE MULTIPLE BULK PURCHASES
+// NEW API
+// POST /bulk-purchase/multiple
+// =====================================================
+
+export const createMultipleBulkPurchases = async (
+    req,
+    res,
+    next
+) => {
+    let session;
+
+    try {
+        const {
+            invoiceNumber,
+            supplierName,
+            purchaseDate,
+            notes,
+            items
+        } = req.body;
+
+        if (
+            invoiceNumber !== undefined &&
+            typeof invoiceNumber !== "string"
+        ) {
+            return res.status(400).json({
+                message: "Invoice number must be text."
+            });
+        }
+
+        if (
+            supplierName !== undefined &&
+            typeof supplierName !== "string"
+        ) {
+            return res.status(400).json({
+                message: "Supplier name must be text."
+            });
+        }
+
+        if (notes !== undefined && typeof notes !== "string") {
+            return res.status(400).json({
+                message: "Notes must be text."
+            });
+        }
+
+        if (typeof notes === "string" && notes.length > 500) {
+            return res.status(400).json({
+                message: "Notes cannot exceed 500 characters."
+            });
+        }
+
+        if (!Array.isArray(items) || items.length < 2) {
+            return res.status(400).json({
+                message: "Add at least two products for a multiple purchase."
+            });
+        }
+
+        if (items.length > 100) {
+            return res.status(400).json({
+                message: "You can add a maximum of 100 products per invoice."
+            });
+        }
+
+        const parsedDate = purchaseDate
+            ? new Date(purchaseDate)
+            : new Date();
+
+        if (Number.isNaN(parsedDate.getTime())) {
+            return res.status(400).json({
+                message: "Enter a valid purchase date."
+            });
+        }
+
+        const normalizedItems = [];
+
+        for (let index = 0; index < items.length; index++) {
+            const item = items[index];
+
+            if (
+                !item ||
+                typeof item.productName !== "string" ||
+                !item.productName.trim() ||
+                typeof item.category !== "string" ||
+                !item.category.trim()
+            ) {
+                return res.status(400).json({
+                    message: `Product name and category are required for item ${index + 1}.`
+                });
+            }
+
+            const kg = Number(item.quantityKg);
+            const cost = Number(item.totalPurchaseCost);
+
+            if (!Number.isFinite(kg) || kg <= 0) {
+                return res.status(400).json({
+                    message: `Enter a valid quantity for ${item.productName}.`
+                });
+            }
+
+            if (!Number.isFinite(cost) || cost <= 0) {
+                return res.status(400).json({
+                    message: `Enter a valid purchase cost for ${item.productName}.`
+                });
+            }
+
+            const quantityGrams = roundGrams(kg * 1000);
+
+            if (
+                !Number.isSafeInteger(quantityGrams) ||
+                quantityGrams < 1
+            ) {
+                return res.status(400).json({
+                    message: `Invalid quantity for ${item.productName}.`
+                });
+            }
+
+            normalizedItems.push({
+                productName: item.productName.trim(),
+                category: item.category.trim(),
+                quantityKg: kg,
+                quantityGrams,
+                totalPurchaseCost: roundMoney(cost),
+                costPerGram: cost / quantityGrams,
+                costPerKg: cost / kg
+            });
+        }
+
+        const normalizedInvoiceNumber =
+            (invoiceNumber || "").trim();
+
+        const normalizedSupplierName =
+            (supplierName || "").trim();
+
+        const normalizedNotes =
+            (notes || "").trim();
+
+        const purchaseGroupId =
+            new mongoose.Types.ObjectId().toString();
+
+        session = await mongoose.startSession();
+
+        let createdPurchases = [];
+        let updatedStocks = [];
+
+        await session.withTransaction(async () => {
+            const purchases = [];
+            const stocksById = new Map();
+
+            for (const item of normalizedItems) {
+                const productKey = getProductKey(
+                    item.category,
+                    item.productName
+                );
+
+                let bulkStock = await BulkStock.findOne({
+                    productKey
+                }).session(session);
+
+                if (bulkStock) {
+                    const newAvailableGrams =
+                        Number(bulkStock.availableGrams || 0) +
+                        item.quantityGrams;
+
+                    const newTotalCost = roundMoney(
+                        Number(bulkStock.totalCostValue || 0) +
+                        item.totalPurchaseCost
+                    );
+
+                    bulkStock.availableGrams =
+                        roundGrams(newAvailableGrams);
+
+                    bulkStock.totalCostValue = newTotalCost;
+
+                    bulkStock.averageCostPerGram =
+                        newAvailableGrams > 0
+                            ? newTotalCost / newAvailableGrams
+                            : 0;
+
+                    bulkStock.averageCostPerKg =
+                        bulkStock.averageCostPerGram * 1000;
+
+                    await bulkStock.save({ session });
+
+                } else {
+                    const [newStock] = await BulkStock.create([{
+                        productName: item.productName,
+                        category: item.category,
+                        productKey,
+                        availableGrams: item.quantityGrams,
+                        totalCostValue: item.totalPurchaseCost,
+                        averageCostPerGram: item.costPerGram,
+                        averageCostPerKg: item.costPerKg
+                    }], { session });
+
+                    bulkStock = newStock;
+                }
+
+                const purchaseNumber = generatePurchaseNumber();
+
+                const [purchase] = await BulkPurchase.create([{
+                    purchaseNumber,
+
+                    invoiceNumber: normalizedInvoiceNumber,
+                    purchaseGroupId,
+
+                    productName: item.productName,
+                    category: item.category,
+                    supplierName: normalizedSupplierName,
+
+                    quantityKg: item.quantityKg,
+                    quantityGrams: item.quantityGrams,
+                    remainingGrams: item.quantityGrams,
+
+                    totalPurchaseCost: item.totalPurchaseCost,
+                    costPerGram: item.costPerGram,
+                    costPerKg: item.costPerKg,
+
+                    purchaseDate: parsedDate,
+                    notes: normalizedNotes,
+
+                    createdBy:
+                        req.user?.id ||
+                        req.user?._id ||
+                        null
+                }], { session });
+
+                purchases.push(purchase);
+
+                stocksById.set(
+                    bulkStock._id.toString(),
+                    bulkStock
+                );
+            }
+
+            createdPurchases = purchases;
+            updatedStocks = Array.from(stocksById.values());
+        });
+
+        const totalQuantityKg = roundGrams(
+            normalizedItems.reduce(
+                (total, item) => total + item.quantityKg,
+                0
+            )
+        );
+
+        const totalPurchaseCost = roundMoney(
+            normalizedItems.reduce(
+                (total, item) => total + item.totalPurchaseCost,
+                0
+            )
+        );
+
+        return res.status(201).json({
+            message: "Multiple bulk purchases recorded and raw stocks updated successfully.",
+            data: {
+                invoiceNumber: normalizedInvoiceNumber,
+                purchaseGroupId,
+                totalProducts: createdPurchases.length,
+                totalQuantityKg,
+                totalPurchaseCost,
+                purchases: createdPurchases,
+                bulkStocks: updatedStocks
+            }
+        });
+
+    } catch (error) {
+        console.error("CREATE MULTIPLE BULK PURCHASES ERROR:", error);
+
+        if (error.statusCode) {
+            return res.status(error.statusCode).json({
+                message: error.message
+            });
+        }
+
+        next(error);
+
+    } finally {
+        if (session) {
+            await session.endSession();
+        }
+    }
+};
+
+
+// =====================================================
 // GET BULK PURCHASE HISTORY
+// EXISTING API
+// =====================================================
+
 export const getBulkPurchases = async (req, res, next) => {
     try {
         const purchases = await BulkPurchase.find()
@@ -377,7 +727,10 @@ export const getBulkPurchases = async (req, res, next) => {
 };
 
 
+// =====================================================
 // UPDATE BULK PURCHASE
+// EXISTING API
+// =====================================================
 
 export const updateBulkPurchase = async (req, res, next) => {
     let session;
@@ -395,6 +748,7 @@ export const updateBulkPurchase = async (req, res, next) => {
             productName,
             category,
             supplierName,
+            invoiceNumber,
             quantityKg,
             totalPurchaseCost,
             purchaseDate,
@@ -407,8 +761,6 @@ export const updateBulkPurchase = async (req, res, next) => {
         let updatedBulkStock;
 
         await session.withTransaction(async () => {
-
-            // 1. Find existing purchase.
             const purchase = await BulkPurchase.findById(id)
                 .session(session);
 
@@ -419,7 +771,6 @@ export const updateBulkPurchase = async (req, res, next) => {
                 );
             }
 
-            // 2. Prevent changing product identity.
             if (
                 productName !== undefined &&
                 (
@@ -448,7 +799,6 @@ export const updateBulkPurchase = async (req, res, next) => {
                 );
             }
 
-            // 3. Find matching raw stock.
             const productKey = getProductKey(
                 purchase.category,
                 purchase.productName
@@ -465,7 +815,6 @@ export const updateBulkPurchase = async (req, res, next) => {
                 );
             }
 
-            // 4. Validate quantity and cost.
             const kg = Number(
                 quantityKg !== undefined
                     ? quantityKg
@@ -498,7 +847,6 @@ export const updateBulkPurchase = async (req, res, next) => {
                 );
             }
 
-            // 5. Calculate previously consumed quantity.
             const oldQuantityGrams = Number(
                 purchase.quantityGrams
             );
@@ -523,7 +871,6 @@ export const updateBulkPurchase = async (req, res, next) => {
                 oldQuantityGrams - oldRemainingGrams
             );
 
-            // 6. Do not reduce below already-consumed stock.
             if (grams < consumedGrams) {
                 throw createHttpError(
                     `Cannot reduce purchase below consumed quantity. Already consumed: ${consumedGrams}g.`,
@@ -531,7 +878,6 @@ export const updateBulkPurchase = async (req, res, next) => {
                 );
             }
 
-            // 7. Update purchase remaining quantity.
             const newRemainingGrams = roundGrams(
                 grams - consumedGrams
             );
@@ -557,34 +903,51 @@ export const updateBulkPurchase = async (req, res, next) => {
             }
 
             if (supplierName !== undefined) {
-                purchase.supplierName = supplierName;
+                if (typeof supplierName !== "string") {
+                    throw createHttpError(
+                        "Supplier name must be text."
+                    );
+                }
+
+                purchase.supplierName = supplierName.trim();
+            }
+
+            if (invoiceNumber !== undefined) {
+                if (typeof invoiceNumber !== "string") {
+                    throw createHttpError(
+                        "Invoice number must be text."
+                    );
+                }
+
+                purchase.invoiceNumber = invoiceNumber.trim();
             }
 
             if (notes !== undefined) {
-                purchase.notes = notes;
+                if (
+                    typeof notes !== "string" ||
+                    notes.length > 500
+                ) {
+                    throw createHttpError(
+                        "Notes must be text and cannot exceed 500 characters."
+                    );
+                }
+
+                purchase.notes = notes.trim();
             }
 
             await purchase.save({ session });
 
-            // 8. Get all purchases for this product.
             const purchases = await BulkPurchase.find({
                 productName: purchase.productName,
                 category: purchase.category
             }).session(session);
 
-            // 9. Recalculate total available raw stock.
             let totalAvailableGrams = 0;
             let totalRemainingValue = 0;
 
             for (const item of purchases) {
-
-                const remaining = Number(
-                    item.remainingGrams
-                );
-
-                const itemCostPerGram = Number(
-                    item.costPerGram
-                );
+                const remaining = Number(item.remainingGrams);
+                const itemCostPerGram = Number(item.costPerGram);
 
                 if (
                     !Number.isFinite(remaining) ||
@@ -612,15 +975,16 @@ export const updateBulkPurchase = async (req, res, next) => {
                 totalRemainingValue
             );
 
-            // 10. Synchronize BulkStock.
             bulkStock.availableGrams = totalAvailableGrams;
-
             bulkStock.totalCostValue = totalRemainingValue;
 
             bulkStock.averageCostPerGram =
                 totalAvailableGrams > 0
                     ? totalRemainingValue / totalAvailableGrams
                     : 0;
+
+            bulkStock.averageCostPerKg =
+                bulkStock.averageCostPerGram * 1000;
 
             await bulkStock.save({ session });
 
@@ -637,7 +1001,6 @@ export const updateBulkPurchase = async (req, res, next) => {
         });
 
     } catch (error) {
-
         console.error("UPDATE BULK PURCHASE ERROR:", error);
 
         if (error.statusCode) {
@@ -649,7 +1012,6 @@ export const updateBulkPurchase = async (req, res, next) => {
         return next(error);
 
     } finally {
-
         if (session) {
             await session.endSession();
         }
@@ -657,8 +1019,11 @@ export const updateBulkPurchase = async (req, res, next) => {
 };
 
 
-
+// =====================================================
 // DELETE BULK PURCHASE
+// EXISTING API
+// =====================================================
+
 export const deleteBulkPurchase = async (req, res, next) => {
     let session;
 
@@ -743,6 +1108,7 @@ export const deleteBulkPurchase = async (req, res, next) => {
         }
 
         next(error);
+
     } finally {
         if (session) {
             await session.endSession();
@@ -751,8 +1117,16 @@ export const deleteBulkPurchase = async (req, res, next) => {
 };
 
 
+// =====================================================
 // CREATE RAW STOCK INVENTORY ADJUSTMENT
-export const createBulkStockAdjustment = async (req, res, next) => {
+// EXISTING API - PRESERVED
+// =====================================================
+
+export const createBulkStockAdjustment = async (
+    req,
+    res,
+    next
+) => {
     let session;
 
     try {
@@ -901,6 +1275,7 @@ export const createBulkStockAdjustment = async (req, res, next) => {
             bulkStock.availableGrams = stockAfter;
             bulkStock.totalCostValue = valueAfter;
             bulkStock.averageCostPerGram = averageAfter;
+            bulkStock.averageCostPerKg = averageAfter * 1000;
 
             if (!Array.isArray(bulkStock.adjustments)) {
                 bulkStock.adjustments = [];
@@ -946,6 +1321,7 @@ export const createBulkStockAdjustment = async (req, res, next) => {
         }
 
         next(error);
+
     } finally {
         if (session) {
             await session.endSession();

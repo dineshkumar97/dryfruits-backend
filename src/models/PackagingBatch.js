@@ -56,7 +56,11 @@ const packagingBatchSchema = new mongoose.Schema({
         required: true,
         min: 0
     },
-
+returnedPacks: {
+    type: Number,
+    default: 0,
+    min: 0
+},
     totalGramsUsed: {
         type: Number,
         required: true,

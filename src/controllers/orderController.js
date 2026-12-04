@@ -5,115 +5,134 @@ import UserDetails from '../models/userDetailsModel.js';
 import mongoose from 'mongoose';
 import Product from '../models/Product.js';
 import PackagingBatch from '../models/PackagingBatch.js';
+import StoreSettings from '../models/StoreSettings.js';
 
 // =====================================
 // CONSTANTS
 // =====================================
 
-const DELIVERY_BASE_CHARGE = 12;
-const DELIVERY_DISCOUNT = 12;
-const HANDLING_CHARGE = 2;
-
-const DELIVERY_CHARGE = Math.max(
-  0,
-  DELIVERY_BASE_CHARGE - DELIVERY_DISCOUNT
-);
-
 const ALLOWED_ORDER_STATUSES = [
-  'Confirmed',
-  'Processing',
-  'Shipped',
-  'Out for Delivery',
-  'Delivered',
-  'Cancelled'
+    'Confirmed',
+    'Processing',
+    'Shipped',
+    'Out for Delivery',
+    'Delivered',
+    'Cancelled'
 ];
+
+const LOW_STOCK_THRESHOLD = 5;
 
 // =====================================
 // HELPER: EMAIL VALIDATION
 // =====================================
 
 const emailIsValid = (email) =>
-  typeof email === 'string' &&
-  /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+    typeof email === 'string' &&
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
 // =====================================
 // HELPER: FIFO PACKAGING BATCH ALLOCATION
 // =====================================
 
 const allocatePackagingBatches = async ({
-  product,
-  quantity,
-  session
+    product,
+    quantity,
+    session
 }) => {
-  let remainingQuantity = quantity;
+    let remainingQuantity = quantity;
 
-  const allocations = [];
+    const allocations = [];
+    let totalPurchaseCost = 0;
 
-  const batches = await PackagingBatch.find({
-    productId: product._id,
-    weight: product.weight,
-    remainingPacks: { $gt: 0 }
-  })
-    .sort({
-      packagingDate: 1,
-      createdAt: 1,
-      _id: 1
+    const batches = await PackagingBatch.find({
+        productId: product._id,
+        weight: product.weight,
+        remainingPacks: { $gt: 0 }
     })
-    .session(session);
+        .sort({
+            packagingDate: 1,
+            createdAt: 1,
+            _id: 1
+        })
+        .session(session);
 
-  for (const batch of batches) {
-    if (remainingQuantity <= 0) {
-      break;
-    }
+    for (const batch of batches) {
+        if (remainingQuantity <= 0) break;
 
-    const available = Number(batch.remainingPacks);
+        const available = Number(batch.remainingPacks);
 
-    const packsToDeduct = Math.min(
-      available,
-      remainingQuantity
-    );
+        const packsToDeduct = Math.min(
+            available,
+            remainingQuantity
+        );
 
-    const result = await PackagingBatch.updateOne(
-      {
-        _id: batch._id,
-        remainingPacks: { $gte: packsToDeduct }
-      },
-      {
-        $inc: {
-          remainingPacks: -packsToDeduct
+        const costPerPack = Number(batch.costPerPack);
+
+        if (
+            !Number.isFinite(costPerPack) ||
+            costPerPack < 0
+        ) {
+            const error = new Error(
+                `Invalid packaging cost for batch ${batch.batchNumber}.`
+            );
+
+            error.statusCode = 409;
+            throw error;
         }
-      },
-      { session }
-    );
 
-    if (result.modifiedCount !== 1) {
-      const error = new Error(
-        'Packaging stock changed. Please try checkout again.'
-      );
+        const result = await PackagingBatch.updateOne(
+            {
+                _id: batch._id,
+                remainingPacks: { $gte: packsToDeduct }
+            },
+            {
+                $inc: {
+                    remainingPacks: -packsToDeduct
+                }
+            },
+            { session }
+        );
 
-      error.statusCode = 409;
-      throw error;
+        if (result.modifiedCount !== 1) {
+            const error = new Error(
+                'Packaging stock changed. Please try checkout again.'
+            );
+
+            error.statusCode = 409;
+            throw error;
+        }
+
+        const allocationCost = Number(
+            (costPerPack * packsToDeduct).toFixed(2)
+        );
+
+        totalPurchaseCost += allocationCost;
+
+        allocations.push({
+            batchId: batch._id,
+            batchNumber: batch.batchNumber,
+            quantity: packsToDeduct,
+            costPerPack
+        });
+
+        remainingQuantity -= packsToDeduct;
     }
 
-    allocations.push({
-      batchId: batch._id,
-      batchNumber: batch.batchNumber,
-      quantity: packsToDeduct
-    });
+    if (remainingQuantity > 0) {
+        const error = new Error(
+            `Insufficient packaging batch stock for ${product.name} (${product.weight}).`
+        );
 
-    remainingQuantity -= packsToDeduct;
-  }
+        error.statusCode = 400;
+        throw error;
+    }
 
-  if (remainingQuantity > 0) {
-    const error = new Error(
-      `Insufficient packaging batch stock for ${product.name} (${product.weight}).`
-    );
-
-    error.statusCode = 400;
-    throw error;
-  }
-
-  return allocations;
+    return {
+        allocations,
+        totalPurchaseCost: Number(
+            totalPurchaseCost.toFixed(2)
+        )
+    };
 };
 
 // =====================================
@@ -121,532 +140,639 @@ const allocatePackagingBatches = async ({
 // =====================================
 
 const restoreOrderStock = async (order, session) => {
-  for (const item of order.items) {
-    const allocations = item.batchAllocations || [];
+    for (const item of order.items) {
+        const allocations = item.batchAllocations || [];
 
-    const allocatedQuantity = allocations.reduce(
-      (total, allocation) =>
-        total + Number(allocation.quantity || 0),
-      0
-    );
-
-    // Legacy orders cannot be restored automatically
-    if (
-      allocations.length === 0 ||
-      allocatedQuantity !== Number(item.quantity)
-    ) {
-      const error = new Error(
-        `Missing or incomplete packaging batch history for ${item.name}. Manual reconciliation is required.`
-      );
-
-      error.statusCode = 409;
-      throw error;
-    }
-
-    if (!mongoose.isValidObjectId(item.productId)) {
-      const error = new Error(
-        `Invalid product reference for ${item.name}.`
-      );
-
-      error.statusCode = 409;
-      throw error;
-    }
-
-    // Restore exact batch quantities
-    for (const allocation of allocations) {
-      const quantity = Number(allocation.quantity);
-
-      if (
-        !mongoose.isValidObjectId(allocation.batchId) ||
-        !Number.isInteger(quantity) ||
-        quantity < 1
-      ) {
-        const error = new Error(
-          `Invalid batch allocation for ${item.name}.`
+        const allocatedQuantity = allocations.reduce(
+            (total, allocation) =>
+                total + Number(allocation.quantity || 0),
+            0
         );
 
-        error.statusCode = 409;
-        throw error;
-      }
+        // Legacy orders cannot be restored automatically
+        if (
+            allocations.length === 0 ||
+            allocatedQuantity !== Number(item.quantity)
+        ) {
+            const error = new Error(
+                `Missing or incomplete packaging batch history for ${item.name}. Manual reconciliation is required.`
+            );
 
-      const batch = await PackagingBatch.findOne({
-        _id: allocation.batchId,
-        productId: item.productId
-      }).session(session);
-
-      if (!batch) {
-        const error = new Error(
-          `Packaging batch ${allocation.batchNumber} was not found.`
-        );
-
-        error.statusCode = 409;
-        throw error;
-      }
-
-      const maximumRemaining =
-        Number(batch.numberOfPacks) -
-        Number(batch.returnedPacks || 0);
-
-      const newRemaining =
-        Number(batch.remainingPacks) + quantity;
-
-      if (newRemaining > maximumRemaining) {
-        const error = new Error(
-          `Cannot restore stock to batch ${batch.batchNumber}. Please check the batch history.`
-        );
-
-        error.statusCode = 409;
-        throw error;
-      }
-
-      const result = await PackagingBatch.updateOne(
-        {
-          _id: batch._id,
-          remainingPacks: batch.remainingPacks
-        },
-        {
-          $inc: {
-            remainingPacks: quantity
-          }
-        },
-        { session }
-      );
-
-      if (result.modifiedCount !== 1) {
-        const error = new Error(
-          `Batch ${batch.batchNumber} changed during restoration. Please retry.`
-        );
-
-        error.statusCode = 409;
-        throw error;
-      }
-    }
-
-    // Restore finished product stock
-    const product = await Product.findByIdAndUpdate(
-      item.productId,
-      {
-        $inc: {
-          stock: Number(item.quantity)
+            error.statusCode = 409;
+            throw error;
         }
-      },
-      {
-        new: true,
-        session
-      }
-    );
 
-    if (!product) {
-      const error = new Error(
-        `Product ${item.name} was not found.`
-      );
+        if (!mongoose.isValidObjectId(item.productId)) {
+            const error = new Error(
+                `Invalid product reference for ${item.name}.`
+            );
 
-      error.statusCode = 409;
-      throw error;
+            error.statusCode = 409;
+            throw error;
+        }
+
+        // Restore exact batch quantities
+        for (const allocation of allocations) {
+            const quantity = Number(allocation.quantity);
+
+            if (
+                !mongoose.isValidObjectId(allocation.batchId) ||
+                !Number.isInteger(quantity) ||
+                quantity < 1
+            ) {
+                const error = new Error(
+                    `Invalid batch allocation for ${item.name}.`
+                );
+
+                error.statusCode = 409;
+                throw error;
+            }
+
+            const batch = await PackagingBatch.findOne({
+                _id: allocation.batchId,
+                productId: item.productId
+            }).session(session);
+
+            if (!batch) {
+                const error = new Error(
+                    `Packaging batch ${allocation.batchNumber} was not found.`
+                );
+
+                error.statusCode = 409;
+                throw error;
+            }
+
+            const maximumRemaining =
+                Number(batch.numberOfPacks) -
+                Number(batch.returnedPacks || 0);
+
+            const newRemaining =
+                Number(batch.remainingPacks) + quantity;
+
+            if (newRemaining > maximumRemaining) {
+                const error = new Error(
+                    `Cannot restore stock to batch ${batch.batchNumber}. Please check the batch history.`
+                );
+
+                error.statusCode = 409;
+                throw error;
+            }
+
+            const result = await PackagingBatch.updateOne(
+                {
+                    _id: batch._id,
+                    remainingPacks: batch.remainingPacks
+                },
+                {
+                    $inc: {
+                        remainingPacks: quantity
+                    }
+                },
+                { session }
+            );
+
+            if (result.modifiedCount !== 1) {
+                const error = new Error(
+                    `Batch ${batch.batchNumber} changed during restoration. Please retry.`
+                );
+
+                error.statusCode = 409;
+                throw error;
+            }
+        }
+
+        // Restore finished product stock
+        const product = await Product.findByIdAndUpdate(
+            item.productId,
+            {
+                $inc: {
+                    stock: Number(item.quantity)
+                }
+            },
+            {
+                new: true,
+                session
+            }
+        );
+
+        if (!product) {
+            const error = new Error(
+                `Product ${item.name} was not found.`
+            );
+
+            error.statusCode = 409;
+            throw error;
+        }
     }
-  }
 };
 
 // =====================================
 // CREATE CUSTOMER ORDER
-// =====================================createdOrders
-
+// =====================================
 
 export const createOrder = async (req, res) => {
-  const session = await mongoose.startSession();
+    const session = await mongoose.startSession();
 
-  let customerCreated = false;
-  let user;
-  let order;
+    let customerCreated = false;
+    let user;
+    let order;
 
-  try {
-    await session.withTransaction(async () => {
-      const {
-        customer,
-        items,
-        subtotal,
-        paymentMethod
-      } = req.body;
+    try {
+        await session.withTransaction(async () => {
+            const {
+                customer,
+                items,
+                subtotal,
+                paymentMethod
+            } = req.body;
 
-      // 1. Validate customer details
-      const name = customer?.name?.trim();
-      const mobile = customer?.mobile?.trim();
-      const email = customer?.email?.trim().toLowerCase() || '';
+            // 1. Validate customer details
+            const name = customer?.name?.trim();
+            const mobile = customer?.mobile?.trim();
+            const email =
+                customer?.email?.trim().toLowerCase() || '';
 
-      const address = customer?.address?.trim();
-      const city = customer?.city?.trim();
-      const pincode = customer?.pincode?.trim();
+            const address = customer?.address?.trim();
+            const city = customer?.city?.trim();
+            const pincode = customer?.pincode?.trim();
 
-      const deliveryPersonName =
-        customer?.deliveryPersonName?.trim();
+            const deliveryPersonName =
+                customer?.deliveryPersonName?.trim();
 
-      const deliveryPersonEmail =
-        customer?.deliveryPersonEmail?.trim().toLowerCase() || '';
+            const deliveryPersonEmail =
+                customer?.deliveryPersonEmail
+                    ?.trim()
+                    .toLowerCase() || '';
 
-      const deliveryPhone =
-        customer?.deliveryPhone?.trim();
+            const deliveryPhone =
+                customer?.deliveryPhone?.trim();
 
-      if (
-        !name ||
-        !mobile ||
-        !/^[6-9][0-9]{9}$/.test(mobile) ||
-        !address ||
-        !city ||
-        !/^[0-9]{6}$/.test(pincode) ||
-        !deliveryPersonName ||
-        deliveryPersonName.length < 3 ||
-        (deliveryPersonEmail &&
-          !emailIsValid(deliveryPersonEmail)) ||
-        !deliveryPhone ||
-        !/^[6-9][0-9]{9}$/.test(deliveryPhone)
-      ) {
-        const error = new Error(
-          'Please provide valid customer and delivery details.'
-        );
+            if (
+                !name ||
+                !mobile ||
+                !/^[6-9][0-9]{9}$/.test(mobile) ||
+                !address ||
+                !city ||
+                !/^[0-9]{6}$/.test(pincode) ||
+                !deliveryPersonName ||
+                deliveryPersonName.length < 3 ||
+                (deliveryPersonEmail &&
+                    !emailIsValid(deliveryPersonEmail)) ||
+                !deliveryPhone ||
+                !/^[6-9][0-9]{9}$/.test(deliveryPhone)
+            ) {
+                const error = new Error(
+                    'Please provide valid customer and delivery details.'
+                );
 
-        error.statusCode = 400;
-        throw error;
-      }
-
-      // 2. Validate order items
-      if (!Array.isArray(items) || items.length === 0) {
-        const error = new Error(
-          'Order must contain at least one product.'
-        );
-
-        error.statusCode = 400;
-        throw error;
-      }
-
-      if (!['COD', 'ONLINE'].includes(paymentMethod)) {
-        const error = new Error('Invalid payment method.');
-
-        error.statusCode = 400;
-        throw error;
-      }
-
-      const invalidItems = items.some(item =>
-        !mongoose.isValidObjectId(item.productId) ||
-        !Number.isInteger(Number(item.quantity)) ||
-        Number(item.quantity) < 1
-      );
-
-      if (invalidItems) {
-        const error = new Error(
-          'Invalid product or quantity.'
-        );
-
-        error.statusCode = 400;
-        throw error;
-      }
-
-      // 3. Combine duplicate product quantities
-      const productQuantities = new Map();
-
-      for (const item of items) {
-        const productId = String(item.productId);
-
-        productQuantities.set(
-          productId,
-          (productQuantities.get(productId) || 0) +
-          Number(item.quantity)
-        );
-      }
-
-      // 4. Deduct product stock
-      const productMap = new Map();
-
-      for (const [productId, quantity] of productQuantities) {
-        const product = await Product.findOneAndUpdate(
-          {
-            _id: productId,
-            active: true,
-            stock: { $gte: quantity }
-          },
-          {
-            $inc: {
-              stock: -quantity
+                error.statusCode = 400;
+                throw error;
             }
-          },
-          {
-            new: true,
-            session
-          }
-        );
 
-        if (!product) {
-          const existingProduct = await Product.findById(
-            productId
-          ).session(session);
+            // 2. Validate order items
+            if (!Array.isArray(items) || items.length === 0) {
+                const error = new Error(
+                    'Order must contain at least one product.'
+                );
 
-          const error = new Error(
-            !existingProduct
-              ? 'One of the products was not found.'
-              : !existingProduct.active
-                ? `${existingProduct.name} is currently unavailable.`
-                : `Insufficient stock for ${existingProduct.name}. Available stock: ${existingProduct.stock}.`
-          );
+                error.statusCode = 400;
+                throw error;
+            }
 
-          error.statusCode = 400;
-          throw error;
-        }
+            if (!['COD', 'ONLINE'].includes(paymentMethod)) {
+                const error = new Error(
+                    'Invalid payment method.'
+                );
 
-        productMap.set(productId, product);
-      }
+                error.statusCode = 400;
+                throw error;
+            }
 
-      // 5. Allocate packaging batches FIFO
-      const orderItems = [];
+            const invalidItems = items.some(item =>
+                !mongoose.isValidObjectId(item.productId) ||
+                !Number.isInteger(Number(item.quantity)) ||
+                Number(item.quantity) < 1
+            );
 
-      for (const item of items) {
-        const product = productMap.get(
-          String(item.productId)
-        );
+            if (invalidItems) {
+                const error = new Error(
+                    'Invalid product or quantity.'
+                );
 
-        if (product.weight !== item.weight) {
-          const error = new Error(
-            `Invalid product weight for ${product.name}.`
-          );
+                error.statusCode = 400;
+                throw error;
+            }
 
-          error.statusCode = 400;
-          throw error;
-        }
+            // 3. Combine duplicate product quantities
+            const productQuantities = new Map();
 
-        const quantity = Number(item.quantity);
+            for (const item of items) {
+                const productId = String(item.productId);
 
-        const batchAllocations =
-          await allocatePackagingBatches({
-            product,
-            quantity,
-            session
-          });
+                productQuantities.set(
+                    productId,
+                    (productQuantities.get(productId) || 0) +
+                    Number(item.quantity)
+                );
+            }
 
-        orderItems.push({
-          productId: String(product._id),
-          name: product.name,
-          category: product.category || 'Uncategorized',
-          image: product.image || '',
-          weight: product.weight,
-          price: product.price,
-          oldPrice: product.oldPrice,
-          quantity,
-          batchAllocations
+            // 4. Deduct product stock
+            const productMap = new Map();
+
+            for (const [productId, quantity] of productQuantities) {
+                const product = await Product.findOneAndUpdate(
+                    {
+                        _id: productId,
+                        active: true,
+                        stock: { $gte: quantity }
+                    },
+                    {
+                        $inc: {
+                            stock: -quantity
+                        }
+                    },
+                    {
+                        new: true,
+                        session
+                    }
+                );
+
+                if (!product) {
+                    const existingProduct = await Product.findById(
+                        productId
+                    ).session(session);
+
+                    const error = new Error(
+                        !existingProduct
+                            ? 'One of the products was not found.'
+                            : !existingProduct.active
+                                ? `${existingProduct.name} is currently unavailable.`
+                                : `Insufficient stock for ${existingProduct.name}. Available stock: ${existingProduct.stock}.`
+                    );
+
+                    error.statusCode = 400;
+                    throw error;
+                }
+
+                productMap.set(productId, product);
+            }
+
+            // 5. Allocate packaging batches and calculate purchase cost
+            const orderItems = [];
+
+            for (const item of items) {
+                const product = productMap.get(
+                    String(item.productId)
+                );
+
+                if (product.weight !== item.weight) {
+                    const error = new Error(
+                        `Invalid product weight for ${product.name}.`
+                    );
+
+                    error.statusCode = 400;
+                    throw error;
+                }
+
+                const quantity = Number(item.quantity);
+
+                const batchResult = await allocatePackagingBatches({
+                    product,
+                    quantity,
+                    session
+                });
+
+                const totalPurchaseCost =
+                    batchResult.totalPurchaseCost;
+
+                const purchaseCost = Number(
+                    (
+                        totalPurchaseCost / quantity
+                    ).toFixed(2)
+                );
+
+                orderItems.push({
+                    productId: String(product._id),
+                    name: product.name,
+                    category: product.category || 'Uncategorized',
+                    image: product.image || '',
+                    weight: product.weight,
+                    price: product.price,
+                    oldPrice: product.oldPrice,
+                    quantity,
+
+                    batchAllocations: batchResult.allocations,
+
+                    purchaseCost,
+                    totalPurchaseCost
+                });
+            }
+
+            // 6. Calculate subtotal from database product prices
+            const calculatedSubtotal = Number(
+                orderItems.reduce(
+                    (total, item) =>
+                        total + item.price * item.quantity,
+                    0
+                ).toFixed(2)
+            );
+
+            if (
+                !Number.isFinite(Number(subtotal)) ||
+                Number(subtotal) !== calculatedSubtotal
+            ) {
+                const error = new Error(
+                    'Product prices have changed. Please refresh your cart.'
+                );
+
+                error.statusCode = 400;
+                throw error;
+            }
+
+            // 7. Get delivery settings from MongoDB
+            let storeSettings = await StoreSettings.findOne({
+                isActive: true
+            }).session(session);
+
+            // Create settings with schema defaults if missing
+            if (!storeSettings) {
+                storeSettings = new StoreSettings({
+                    isActive: true
+                });
+
+                await storeSettings.save({ session });
+            }
+
+            const charges = storeSettings.charges;
+
+            if (!charges) {
+                const error = new Error(
+                    'Store delivery settings are missing. Please contact the administrator.'
+                );
+
+                error.statusCode = 500;
+                throw error;
+            }
+
+            const deliveryBaseCharge =
+                Number(charges.deliveryBaseCharge);
+
+            const configuredDeliveryDiscount =
+                Number(charges.deliveryDiscount);
+
+            const handlingCharge =
+                Number(charges.handlingCharge);
+
+            const freeDeliveryMinimum =
+                Number(charges.freeDeliveryMinimum);
+
+            // Validate settings
+            const chargeValues = [
+                deliveryBaseCharge,
+                configuredDeliveryDiscount,
+                handlingCharge,
+                freeDeliveryMinimum
+            ];
+
+            if (
+                chargeValues.some(value =>
+                    !Number.isFinite(value) || value < 0
+                )
+            ) {
+                const error = new Error(
+                    'Invalid store delivery settings. Please contact the administrator.'
+                );
+
+                error.statusCode = 500;
+                throw error;
+            }
+
+            // 8. Calculate delivery charge
+            const isFreeDelivery =
+                calculatedSubtotal >= freeDeliveryMinimum;
+
+            const deliveryCharge = isFreeDelivery
+                ? 0
+                : Math.max(
+                    0,
+                    deliveryBaseCharge -
+                    Math.min(
+                        deliveryBaseCharge,
+                        configuredDeliveryDiscount
+                    )
+                );
+
+            // Actual discount applied to this order
+            const deliveryDiscount = Number(
+                (
+                    deliveryBaseCharge - deliveryCharge
+                ).toFixed(2)
+            );
+
+            // Handling charge applies to every order
+            const calculatedTotalAmount = Number(
+                (
+                    calculatedSubtotal +
+                    deliveryCharge +
+                    handlingCharge
+                ).toFixed(2)
+            );
+
+            // 9. Find existing customer
+            user = await UserDetails.findOne({
+                phone: mobile
+            }).session(session);
+
+            customerCreated = false;
+
+            if (user) {
+                if (user.role !== 'CUSTOMER') {
+                    const error = new Error(
+                        'This mobile number cannot be used for customer checkout.'
+                    );
+
+                    error.statusCode = 409;
+                    throw error;
+                }
+
+                if (user.status !== 'ACTIVE') {
+                    const error = new Error(
+                        'Your customer account is inactive.'
+                    );
+
+                    error.statusCode = 403;
+                    throw error;
+                }
+
+                user.name = name;
+
+                if (email) {
+                    user.email = email;
+                }
+
+                await user.save({ session });
+
+            } else {
+                // 10. Generate unique customer ID
+                const lastUser = await UserDetails.findOne({
+                    uniqueUserId: {
+                        $regex: /^NNDF\d+$/
+                    }
+                })
+                    .sort({ uniqueUserId: -1 })
+                    .session(session);
+
+                let uniqueUserId = 'NNDF000001';
+
+                if (lastUser?.uniqueUserId) {
+                    const lastNumber = parseInt(
+                        lastUser.uniqueUserId.replace('NNDF', ''),
+                        10
+                    );
+
+                    uniqueUserId =
+                        `NNDF${String(lastNumber + 1).padStart(6, '0')}`;
+                }
+
+                const hashedPassword = await bcrypt.hash(
+                    '12345',
+                    10
+                );
+
+                // 11. Create customer
+                const createdUsers = await UserDetails.create(
+                    [{
+                        name,
+                        email,
+                        phone: mobile,
+                        password: hashedPassword,
+                        role: 'CUSTOMER',
+                        status: 'ACTIVE',
+                        uniqueUserId
+                    }],
+                    { session }
+                );
+
+                user = createdUsers[0];
+                customerCreated = true;
+            }
+
+            // 12. Create order
+            const createdOrders = await Order.create(
+                [{
+                    orderId:
+                        `RS${Date.now()}${Math.floor(Math.random() * 1000)}`,
+
+                    userId: user._id,
+
+                    customer: {
+                        uniqueUserId: user.uniqueUserId,
+                        name,
+                        mobile,
+                        email,
+                        address,
+                        deliveryPersonName,
+                        deliveryPersonEmail,
+                        deliveryPhone,
+                        city,
+                        pincode
+                    },
+
+                    items: orderItems,
+
+                    subtotal: calculatedSubtotal,
+
+                    deliveryBaseCharge,
+                    deliveryDiscount,
+                    freeDeliveryMinimum,
+                    deliveryCharge,
+                    handlingCharge,
+
+                    totalAmount: calculatedTotalAmount,
+
+                    paymentMethod,
+                    status: 'Confirmed'
+                }],
+                { session }
+            );
+
+            order = createdOrders[0];
         });
-      }
 
-      // 6. Calculate subtotal
-      const calculatedSubtotal = orderItems.reduce(
-        (total, item) =>
-          total + item.price * item.quantity,
-        0
-      );
-
-      if (
-        !Number.isFinite(Number(subtotal)) ||
-        Number(subtotal) !== calculatedSubtotal
-      ) {
-        const error = new Error(
-          'Product prices have changed. Please refresh your cart.'
-        );
-
-        error.statusCode = 400;
-        throw error;
-      }
-
-      // 7. Calculate total
-      const calculatedTotalAmount =
-        calculatedSubtotal +
-        DELIVERY_CHARGE +
-        HANDLING_CHARGE;
-
-      // 8. Find existing customer
-      user = await UserDetails.findOne({
-        phone: mobile
-      }).session(session);
-
-      customerCreated = false;
-
-      if (user) {
-        if (user.role !== 'CUSTOMER') {
-          const error = new Error(
-            'This mobile number cannot be used for customer checkout.'
-          );
-
-          error.statusCode = 409;
-          throw error;
-        }
-
-        if (user.status !== 'ACTIVE') {
-          const error = new Error(
-            'Your customer account is inactive.'
-          );
-
-          error.statusCode = 403;
-          throw error;
-        }
-
-        user.name = name;
-
-        if (email) {
-          user.email = email;
-        }
-
-        await user.save({ session });
-
-      } else {
-        // 9. Generate unique customer ID
-        const lastUser = await UserDetails.findOne({
-          uniqueUserId: { $regex: /^NNDF\d+$/ }
-        })
-          .sort({ uniqueUserId: -1 })
-          .session(session);
-
-        let uniqueUserId = 'NNDF000001';
-
-        if (lastUser?.uniqueUserId) {
-          const lastNumber = parseInt(
-            lastUser.uniqueUserId.replace('NNDF', ''),
-            10
-          );
-
-          uniqueUserId =
-            `NNDF${String(lastNumber + 1).padStart(6, '0')}`;
-        }
-
-        const hashedPassword = await bcrypt.hash(
-          '12345',
-          10
-        );
-
-        // 10. Create customer
-        const createdUsers = await UserDetails.create(
-          [{
-            name,
-            email,
-            phone: mobile,
-            password: hashedPassword,
-            role: 'CUSTOMER',
-            status: 'ACTIVE',
-            uniqueUserId
-          }],
-          { session }
-        );
-
-        user = createdUsers[0];
-        customerCreated = true;
-      }
-
-      // 11. Create order
-      const createdOrders = await Order.create(
-        [{
-          orderId: `RS${Date.now()}${Math.floor(Math.random() * 1000)}`,
-
-          userId: user._id,
-
-          customer: {
+        // 13. Success response
+        const customerDetails = {
+            _id: user._id,
             uniqueUserId: user.uniqueUserId,
-            name,
-            mobile,
-            email,
-            address,
-            deliveryPersonName,
-            deliveryPersonEmail,
-            deliveryPhone,
-            city,
-            pincode
-          },
+            name: user.name,
+            mobile: user.phone,
+            email: user.email || '',
+            role: user.role,
+            status: user.status,
+            address: order.customer.address,
+            city: order.customer.city,
+            pincode: order.customer.pincode
+        };
 
-          items: orderItems,
+        return res.status(201).json({
+            success: true,
+            message:
+                'Order placed successfully. Product and packaging stock updated.',
+            customerCreated,
+            customer: customerDetails,
+            order
+        });
 
-          subtotal: calculatedSubtotal,
-          deliveryBaseCharge: DELIVERY_BASE_CHARGE,
-          deliveryDiscount: DELIVERY_DISCOUNT,
-          deliveryCharge: DELIVERY_CHARGE,
-          handlingCharge: HANDLING_CHARGE,
-          totalAmount: calculatedTotalAmount,
+    } catch (error) {
+        console.error('Create order error:', error);
 
-          paymentMethod,
-          status: 'Confirmed'
-        }],
-        { session }
-      );
+        if (error.code === 11000) {
+            const duplicateField = Object.keys(
+                error.keyPattern || {}
+            )[0];
 
-      order = createdOrders[0];
-    });
+            return res.status(409).json({
+                success: false,
+                message: duplicateField === 'email'
+                    ? 'Email duplicate index exists. Please check your database indexes.'
+                    : 'Customer mobile number already exists. Please try again.',
+                field: duplicateField || 'unknown'
+            });
+        }
 
-    // 12. Success response
-    const customerDetails = {
-      _id: user._id,
-      uniqueUserId: user.uniqueUserId,
-      name: user.name,
-      mobile: user.phone,
-      email: user.email || '',
-      role: user.role,
-      status: user.status,
-      address: order.customer.address,
-      city: order.customer.city,
-      pincode: order.customer.pincode
-    };
+        return res.status(error.statusCode || 500).json({
+            success: false,
+            message: error.statusCode
+                ? error.message
+                : 'Unable to create your order.'
+        });
 
-    return res.status(201).json({
-      success: true,
-      message: 'Order placed successfully. Product and packaging stock updated.',
-      customerCreated,
-      customer: customerDetails,
-      order
-    });
-
-  } catch (error) {
-    console.error('Create order error:', error);
-
-    if (error.code === 11000) {
-      const duplicateField = Object.keys(
-        error.keyPattern || {}
-      )[0];
-
-      return res.status(409).json({
-        success: false,
-        message: duplicateField === 'email'
-          ? 'Email duplicate index exists. Please check your database indexes.'
-          : 'Customer mobile number already exists. Please try again.',
-        field: duplicateField || 'unknown'
-      });
+    } finally {
+        await session.endSession();
     }
-
-    return res.status(error.statusCode || 500).json({
-      success: false,
-      message: error.statusCode
-        ? error.message
-        : 'Unable to create your order.'
-    });
-
-  } finally {
-    await session.endSession();
-  }
 };
-
 
 // =====================================
 // GET ALL ORDERS (ADMIN)
 // =====================================
 
 export const getOrders = async (req, res) => {
-  try {
-    const orders = await Order.find()
-      .sort({ createdAt: -1 });
+    try {
+        const orders = await Order.find()
+            .sort({ createdAt: -1 });
 
-    return res.status(200).json({
-      success: true,
-      orders
-    });
+        return res.status(200).json({
+            success: true,
+            orders
+        });
 
-  } catch (error) {
-    console.error('Get orders error:', error);
+    } catch (error) {
+        console.error('Get orders error:', error);
 
-    return res.status(500).json({
-      success: false,
-      message: 'Unable to fetch orders.'
-    });
-  }
+        return res.status(500).json({
+            success: false,
+            message: 'Unable to fetch orders.'
+        });
+    }
 };
 
 // =====================================
@@ -654,210 +780,215 @@ export const getOrders = async (req, res) => {
 // =====================================
 
 export const getMyOrders = async (req, res) => {
-  try {
-    if (!req.user?.id) {
-      return res.status(401).json({
-        success: false,
-        message: 'Please log in to view your orders.'
-      });
+    try {
+        if (!req.user?.id) {
+            return res.status(401).json({
+                success: false,
+                message: 'Please log in to view your orders.'
+            });
+        }
+
+        const orders = await Order.find({
+            userId: req.user.id
+        }).sort({ createdAt: -1 });
+
+        return res.status(200).json({
+            success: true,
+            orders
+        });
+
+    } catch (error) {
+        console.error('Get customer orders error:', error);
+
+        return res.status(500).json({
+            success: false,
+            message: 'Unable to fetch your orders.'
+        });
     }
-
-    const orders = await Order.find({
-      userId: req.user.id
-    }).sort({ createdAt: -1 });
-
-    return res.status(200).json({
-      success: true,
-      orders
-    });
-
-  } catch (error) {
-    console.error('Get customer orders error:', error);
-
-    return res.status(500).json({
-      success: false,
-      message: 'Unable to fetch your orders.'
-    });
-  }
 };
-
 
 // =====================================
 // CUSTOMER: CANCEL ORDER
 // =====================================
 
 export const cancelCustomerOrder = async (req, res) => {
-  const session = await mongoose.startSession();
+    const session = await mongoose.startSession();
 
-  let cancelledOrder;
+    let cancelledOrder;
 
-  try {
-    const { reason, additionalComments = '' } = req.body;
+    try {
+        const {
+            reason,
+            additionalComments = ''
+        } = req.body;
 
-    // 1. Validate login
-    if (!req.user?.id) {
-      return res.status(401).json({
-        success: false,
-        message: 'Please log in to cancel your order.'
-      });
-    }
-
-    // 2. Validate cancellation reason
-    if (
-      typeof reason !== 'string' ||
-      !reason.trim() ||
-      reason.trim().length > 500
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: 'Please provide a valid cancellation reason.'
-      });
-    }
-
-    if (
-      typeof additionalComments !== 'string' ||
-      additionalComments.length > 1000
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: 'Additional comments cannot exceed 1000 characters.'
-      });
-    }
-
-    await session.withTransaction(async () => {
-
-      // 3. Find order belonging to logged-in customer
-      const order = await Order.findOne({
-        orderId: req.params.orderId,
-        userId: req.user.id
-      }).session(session);
-
-      if (!order) {
-        const error = new Error('Order not found.');
-        error.statusCode = 404;
-        throw error;
-      }
-
-      // 4. Allow cancellation only for Confirmed orders
-      if (order.status === 'Cancelled') {
-        const error = new Error('This order is already cancelled.');
-        error.statusCode = 400;
-        throw error;
-      }
-
-      if (order.status !== 'Confirmed') {
-        const error = new Error(
-          'This order cannot be cancelled because processing has started.'
-        );
-
-        error.statusCode = 400;
-        throw error;
-      }
-
-      // 5. Atomically update order status
-      const updatedOrder = await Order.findOneAndUpdate(
-        {
-          _id: order._id,
-          userId: req.user.id,
-          status: 'Confirmed'
-        },
-        {
-          $set: {
-            status: 'Cancelled',
-            'cancellation.reason': reason.trim(),
-            'cancellation.additionalComments':
-              additionalComments.trim(),
-            'cancellation.cancelledBy': 'CUSTOMER',
-            'cancellation.cancelledAt': new Date()
-          }
-        },
-        {
-          new: true,
-          session
+        // 1. Validate login
+        if (!req.user?.id) {
+            return res.status(401).json({
+                success: false,
+                message: 'Please log in to cancel your order.'
+            });
         }
-      );
 
-      if (!updatedOrder) {
-        const error = new Error(
-          'Order status changed. Please refresh and try again.'
-        );
+        // 2. Validate cancellation reason
+        if (
+            typeof reason !== 'string' ||
+            !reason.trim() ||
+            reason.trim().length > 500
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: 'Please provide a valid cancellation reason.'
+            });
+        }
 
-        error.statusCode = 409;
-        throw error;
-      }
+        if (
+            typeof additionalComments !== 'string' ||
+            additionalComments.length > 1000
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: 'Additional comments cannot exceed 1000 characters.'
+            });
+        }
 
-      // 6. Restore product and packaging batch stock
-      await restoreOrderStock(updatedOrder, session);
+        await session.withTransaction(async () => {
 
-      cancelledOrder = updatedOrder;
-    });
+            // 3. Find order belonging to logged-in customer
+            const order = await Order.findOne({
+                orderId: req.params.orderId,
+                userId: req.user.id
+            }).session(session);
 
-    // 7. Success response
-    return res.status(200).json({
-      success: true,
-      message: 'Order cancelled successfully. Product and packaging stock restored.',
-      order: cancelledOrder
-    });
+            if (!order) {
+                const error = new Error('Order not found.');
+                error.statusCode = 404;
+                throw error;
+            }
 
-  } catch (error) {
-    console.error('Customer cancellation error:', error);
+            // 4. Check cancellation status
+            if (order.status === 'Cancelled') {
+                const error = new Error(
+                    'This order is already cancelled.'
+                );
 
-    return res.status(error.statusCode || 500).json({
-      success: false,
-      message: error.statusCode
-        ? error.message
-        : 'Unable to cancel your order.'
-    });
+                error.statusCode = 400;
+                throw error;
+            }
 
-  } finally {
-    await session.endSession();
-  }
+            if (order.status !== 'Confirmed') {
+                const error = new Error(
+                    'This order cannot be cancelled because processing has started.'
+                );
+
+                error.statusCode = 400;
+                throw error;
+            }
+
+            // 5. Atomically update order status
+            const updatedOrder = await Order.findOneAndUpdate(
+                {
+                    _id: order._id,
+                    userId: req.user.id,
+                    status: 'Confirmed'
+                },
+                {
+                    $set: {
+                        status: 'Cancelled',
+                        'cancellation.reason': reason.trim(),
+                        'cancellation.additionalComments':
+                            additionalComments.trim(),
+                        'cancellation.cancelledBy': 'CUSTOMER',
+                        'cancellation.cancelledAt': new Date()
+                    }
+                },
+                {
+                    new: true,
+                    session
+                }
+            );
+
+            if (!updatedOrder) {
+                const error = new Error(
+                    'Order status changed. Please refresh and try again.'
+                );
+
+                error.statusCode = 409;
+                throw error;
+            }
+
+            // 6. Restore product and packaging batch stock
+            await restoreOrderStock(updatedOrder, session);
+
+            cancelledOrder = updatedOrder;
+        });
+
+        // 7. Success response
+        return res.status(200).json({
+            success: true,
+            message:
+                'Order cancelled successfully. Product and packaging stock restored.',
+            order: cancelledOrder
+        });
+
+    } catch (error) {
+        console.error('Customer cancellation error:', error);
+
+        return res.status(error.statusCode || 500).json({
+            success: false,
+            message: error.statusCode
+                ? error.message
+                : 'Unable to cancel your order.'
+        });
+
+    } finally {
+        await session.endSession();
+    }
 };
-
 
 // =====================================
 // GET SINGLE ORDER
 // =====================================
 
 export const getOrderById = async (req, res) => {
-  try {
-    if (!req.user?.id) {
-      return res.status(401).json({
-        success: false,
-        message: 'Please log in to view this order.'
-      });
+    try {
+        if (!req.user?.id) {
+            return res.status(401).json({
+                success: false,
+                message: 'Please log in to view this order.'
+            });
+        }
+
+        const filter = {
+            orderId: req.params.orderId
+        };
+
+        if (req.user.role !== 'ADMIN') {
+            filter.userId = req.user.id;
+        }
+
+        const order = await Order.findOne(filter);
+
+        if (!order) {
+            return res.status(404).json({
+                success: false,
+                message: 'Order not found.'
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            order
+        });
+
+    } catch (error) {
+        console.error('Get order error:', error);
+
+        return res.status(500).json({
+            success: false,
+            message: 'Unable to fetch order.'
+        });
     }
-
-    const filter = {
-      orderId: req.params.orderId
-    };
-
-    if (req.user.role !== 'ADMIN') {
-      filter.userId = req.user.id;
-    }
-
-    const order = await Order.findOne(filter);
-
-    if (!order) {
-      return res.status(404).json({
-        success: false,
-        message: 'Order not found.'
-      });
-    }
-
-    return res.status(200).json({
-      success: true,
-      order
-    });
-
-  } catch (error) {
-    console.error('Get order error:', error);
-
-    return res.status(500).json({
-      success: false,
-      message: 'Unable to fetch order.'
-    });
-  }
 };
 
 // =====================================
@@ -865,112 +996,111 @@ export const getOrderById = async (req, res) => {
 // =====================================
 
 export const updateOrderStatus = async (req, res) => {
-  const session = await mongoose.startSession();
+    const session = await mongoose.startSession();
 
-  let updatedOrder;
-  let alreadyCancelled = false;
+    let updatedOrder;
+    let alreadyCancelled = false;
 
-  try {
-    const { status } = req.body;
+    try {
+        const { status } = req.body;
 
-    if (!ALLOWED_ORDER_STATUSES.includes(status)) {
-      return res.status(400).json({
-        success: false,
-        message: 'Invalid order status.'
-      });
-    }
-
-    await session.withTransaction(async () => {
-      const order = await Order.findOne({
-        orderId: req.params.orderId
-      }).session(session);
-
-      if (!order) {
-        const error = new Error('Order not found.');
-        error.statusCode = 404;
-        throw error;
-      }
-
-      if (order.status === 'Cancelled') {
-        if (status === 'Cancelled') {
-          alreadyCancelled = true;
-          updatedOrder = order;
-          return;
+        if (!ALLOWED_ORDER_STATUSES.includes(status)) {
+            return res.status(400).json({
+                success: false,
+                message: 'Invalid order status.'
+            });
         }
 
-        const error = new Error(
-          'A cancelled order cannot be reopened automatically.'
-        );
+        await session.withTransaction(async () => {
+            const order = await Order.findOne({
+                orderId: req.params.orderId
+            }).session(session);
 
-        error.statusCode = 409;
-        throw error;
-      }
-
-      if (status === 'Cancelled') {
-        // Atomically claim the cancellation.
-        // A concurrent cancellation cannot also restore stock.
-        const claimedOrder = await Order.findOneAndUpdate(
-          {
-            _id: order._id,
-            status: { $ne: 'Cancelled' }
-          },
-          {
-            $set: {
-              status: 'Cancelled'
+            if (!order) {
+                const error = new Error('Order not found.');
+                error.statusCode = 404;
+                throw error;
             }
-          },
-          {
-            new: true,
-            session
-          }
-        );
 
-        if (!claimedOrder) {
-          const error = new Error(
-            'Order status changed. Please refresh and try again.'
-          );
+            if (order.status === 'Cancelled') {
+                if (status === 'Cancelled') {
+                    alreadyCancelled = true;
+                    updatedOrder = order;
+                    return;
+                }
 
-          error.statusCode = 409;
-          throw error;
-        }
+                const error = new Error(
+                    'A cancelled order cannot be reopened automatically.'
+                );
 
-        await restoreOrderStock(claimedOrder, session);
+                error.statusCode = 409;
+                throw error;
+            }
 
-        updatedOrder = claimedOrder;
+            if (status === 'Cancelled') {
+                // Atomically claim the cancellation
+                const claimedOrder = await Order.findOneAndUpdate(
+                    {
+                        _id: order._id,
+                        status: { $ne: 'Cancelled' }
+                    },
+                    {
+                        $set: {
+                            status: 'Cancelled'
+                        }
+                    },
+                    {
+                        new: true,
+                        session
+                    }
+                );
 
-      } else {
-        order.status = status;
+                if (!claimedOrder) {
+                    const error = new Error(
+                        'Order status changed. Please refresh and try again.'
+                    );
 
-        await order.save({ session });
+                    error.statusCode = 409;
+                    throw error;
+                }
 
-        updatedOrder = order;
-      }
-    });
+                await restoreOrderStock(claimedOrder, session);
 
-    return res.status(200).json({
-      success: true,
-      message: alreadyCancelled
-        ? 'Order already cancelled. Stock was not restored again.'
-        : status === 'Cancelled'
-          ? 'Order cancelled successfully. Product and packaging stock restored.'
-          : 'Order status updated successfully.',
-      alreadyCancelled,
-      order: updatedOrder
-    });
+                updatedOrder = claimedOrder;
 
-  } catch (error) {
-    console.error('Update order status error:', error);
+            } else {
+                order.status = status;
 
-    return res.status(error.statusCode || 500).json({
-      success: false,
-      message: error.statusCode
-        ? error.message
-        : 'Unable to update order status.'
-    });
+                await order.save({ session });
 
-  } finally {
-    await session.endSession();
-  }
+                updatedOrder = order;
+            }
+        });
+
+        return res.status(200).json({
+            success: true,
+            message: alreadyCancelled
+                ? 'Order already cancelled. Stock was not restored again.'
+                : status === 'Cancelled'
+                    ? 'Order cancelled successfully. Product and packaging stock restored.'
+                    : 'Order status updated successfully.',
+            alreadyCancelled,
+            order: updatedOrder
+        });
+
+    } catch (error) {
+        console.error('Update order status error:', error);
+
+        return res.status(error.statusCode || 500).json({
+            success: false,
+            message: error.statusCode
+                ? error.message
+                : 'Unable to update order status.'
+        });
+
+    } finally {
+        await session.endSession();
+    }
 };
 
 // =====================================
@@ -978,106 +1108,106 @@ export const updateOrderStatus = async (req, res) => {
 // =====================================
 
 export const getRegisteredCustomers = async (req, res) => {
-  try {
-
-    // 1. Fetch registered customers
-    const customers = await UserDetails.find({
-      role: 'CUSTOMER'
-    })
-      .select('uniqueUserId name phone email status createdAt')
-      .sort({ createdAt: -1 })
-      .lean();
-
-    // 2. Fetch customer order details
-    const customerDetails = await Promise.all(
-      customers.map(async (user) => {
-
-        const latestOrder = await Order.findOne({
-          userId: user._id
+    try {
+        // 1. Fetch registered customers
+        const customers = await UserDetails.find({
+            role: 'CUSTOMER'
         })
-          .sort({ createdAt: -1 })
-          .select('customer')
-          .lean();
+            .select(
+                'uniqueUserId name phone email status createdAt'
+            )
+            .sort({ createdAt: -1 })
+            .lean();
 
-        const totalOrders = await Order.countDocuments({
-          userId: user._id
+        // 2. Fetch customer order details
+        const customerDetails = await Promise.all(
+            customers.map(async (user) => {
+
+                const latestOrder = await Order.findOne({
+                    userId: user._id
+                })
+                    .sort({ createdAt: -1 })
+                    .select('customer')
+                    .lean();
+
+                const totalOrders = await Order.countDocuments({
+                    userId: user._id
+                });
+
+                return {
+                    _id: user._id,
+                    uniqueUserId: user.uniqueUserId,
+                    name: user.name,
+                    mobile: user.phone,
+                    email: user.email,
+                    status: user.status,
+                    createdAt: user.createdAt,
+
+                    deliveryPersonName:
+                        latestOrder?.customer?.deliveryPersonName || '',
+
+                    deliveryPhone:
+                        latestOrder?.customer?.deliveryPhone || '',
+
+                    deliveryPersonEmail:
+                        latestOrder?.customer?.deliveryPersonEmail || '',
+
+                    address:
+                        latestOrder?.customer?.address || '',
+
+                    city:
+                        latestOrder?.customer?.city || '',
+
+                    pincode:
+                        latestOrder?.customer?.pincode || '',
+
+                    totalOrders
+                };
+            })
+        );
+
+        // 3. Calculate delivered revenue
+        const revenueResult = await Order.aggregate([
+            {
+                $match: {
+                    status: 'Delivered'
+                }
+            },
+            {
+                $group: {
+                    _id: null,
+                    totalRevenue: {
+                        $sum: '$totalAmount'
+                    }
+                }
+            }
+        ]);
+
+        const totalRevenue =
+            revenueResult.length > 0
+                ? revenueResult[0].totalRevenue
+                : 0;
+
+        // 4. Send response
+        return res.status(200).json({
+            success: true,
+            totalRevenue,
+            customers: customerDetails
         });
 
-        return {
-          _id: user._id,
-          uniqueUserId: user.uniqueUserId,
-          name: user.name,
-          mobile: user.phone,
-          email: user.email,
-          status: user.status,
-          createdAt: user.createdAt,
+    } catch (error) {
+        console.error(
+            'Get registered customers error:',
+            error
+        );
 
-          deliveryPersonName:
-            latestOrder?.customer?.deliveryPersonName || '',
-
-          deliveryPhone:
-            latestOrder?.customer?.deliveryPhone || '',
-
-          deliveryPersonEmail:
-            latestOrder?.customer?.deliveryPersonEmail || '',
-
-          address:
-            latestOrder?.customer?.address || '',
-
-          city:
-            latestOrder?.customer?.city || '',
-
-          pincode:
-            latestOrder?.customer?.pincode || '',
-
-          totalOrders
-        };
-      })
-    );
-
-    // 3. Calculate total revenue
-    const revenueResult = await Order.aggregate([
-      {
-        $match: {
-          status: 'Delivered'
-        }
-      },
-      {
-        $group: {
-          _id: null,
-          totalRevenue: {
-            $sum: '$totalAmount'
-          }
-        }
-      }
-    ]);
-
-    const totalRevenue =
-      revenueResult.length > 0
-        ? revenueResult[0].totalRevenue
-        : 0;
-
-    // 4. Send response
-    return res.status(200).json({
-      success: true,
-      totalRevenue,
-      customers: customerDetails
-    });
-
-  } catch (error) {
-
-    console.error(
-      'Get registered customers error:',
-      error
-    );
-
-    return res.status(500).json({
-      success: false,
-      message: 'Unable to fetch registered customers.'
-    });
-
-  }
+        return res.status(500).json({
+            success: false,
+            message: 'Unable to fetch registered customers.'
+        });
+    }
 };
+
 // =====================================
 // ADMIN REPORTS
 // =====================================
@@ -1608,68 +1738,78 @@ export const getAdminReports = async (req, res) => {
 
 // Admin: Get all-time product inventory stock summary
 export const getAdminStockSummary = async (req, res) => {
-  try {
-    // Get active products directly from Product Inventory
-    const products = await Product.find({ active: true })
-      .select('_id name category weight stock')
-      .sort({ name: 1, weight: 1 })
-      .lean();
+    try {
+        // Get active products directly from inventory
+        const products = await Product.find({
+            active: true
+        })
+            .select('_id name category weight stock')
+            .sort({ name: 1, weight: 1 })
+            .lean();
 
-    // Get all non-cancelled orders
-    const orders = await Order.find({
-      status: { $ne: 'Cancelled' }
-    })
-      .select('items.productId items.name items.weight items.quantity')
-      .lean();
+        // Get all non-cancelled orders
+        const orders = await Order.find({
+            status: { $ne: 'Cancelled' }
+        })
+            .select(
+                'items.productId items.name items.weight items.quantity'
+            )
+            .lean();
 
-    // Calculate sold quantity using exact product ID and weight
-    const soldMap = new Map();
+        // Calculate sold quantity
+        const soldMap = new Map();
 
-    for (const order of orders) {
-      for (const item of order.items || []) {
-        const productId = String(item.productId || '').trim();
-        const weight = String(item.weight || '').trim();
+        for (const order of orders) {
+            for (const item of order.items || []) {
+                const productId = String(
+                    item.productId || ''
+                ).trim();
 
-        if (!productId || !weight) continue;
+                const weight = String(
+                    item.weight || ''
+                ).trim();
 
-        const key = `${productId}::${weight}`;
+                if (!productId || !weight) continue;
 
-        const currentSold = soldMap.get(key) || 0;
+                const key = `${productId}::${weight}`;
 
-        soldMap.set(
-          key,
-          currentSold + Number(item.quantity || 0)
-        );
-      }
+                const currentSold = soldMap.get(key) || 0;
+
+                soldMap.set(
+                    key,
+                    currentSold + Number(item.quantity || 0)
+                );
+            }
+        }
+
+        // Build summary from inventory products
+        const summary = products.map(product => {
+            const productId = String(product._id);
+
+            const key = `${productId}::${product.weight}`;
+
+            return {
+                productId,
+                productName: product.name,
+                category: product.category,
+                weight: product.weight,
+                sold: soldMap.get(key) || 0,
+                available: Number(product.stock || 0)
+            };
+        });
+
+        return res.status(200).json({
+            success: true,
+            totalProducts: summary.length,
+            summary
+        });
+
+    } catch (error) {
+        console.error('Admin stock summary error:', error);
+
+        return res.status(500).json({
+            success: false,
+            message: 'Unable to fetch stock summary.'
+        });
     }
-
-    // Build summary from inventory products only
-    const summary = products.map(product => {
-      const productId = String(product._id);
-      const key = `${productId}::${product.weight}`;
-
-      return {
-        productId,
-        productName: product.name,
-        category: product.category,
-        weight: product.weight,
-        sold: soldMap.get(key) || 0,
-        available: Number(product.stock || 0)
-      };
-    });
-
-    return res.status(200).json({
-      success: true,
-      totalProducts: summary.length,
-      summary
-    });
-
-  } catch (error) {
-    console.error('Admin stock summary error:', error);
-
-    return res.status(500).json({
-      success: false,
-      message: 'Unable to fetch stock summary.'
-    });
-  }
 };
