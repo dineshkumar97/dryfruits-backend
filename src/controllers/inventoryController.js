@@ -44,7 +44,8 @@ export const getInventory = async (req, res, next) => {
                     productName: { $first: "$productName" },
                     category: { $first: "$category" },
                     weight: { $first: "$weight" },
-
+                    createdAt: { $min: "$createdAt" },
+                    updatedAt: { $max: "$updatedAt" },
                     // Original packaged quantity
                     totalPacks: {
                         $sum: { $ifNull: ["$numberOfPacks", 0] }
@@ -164,7 +165,8 @@ export const getInventory = async (req, res, next) => {
                     productName: 1,
                     category: 1,
                     weight: 1,
-
+                    createdAt: 1,
+                    updatedAt: 1,
                     totalPacks: 1,
                     availablePacks: 1,
                     returnedPacks: 1,
@@ -383,57 +385,6 @@ export const adjustStock = async (req, res, next) => {
 
 
 
-// =====================================
-// GET PACKAGING HISTORY
-// =====================================
-export const getPackagingHistory = async (req, res, next) => {
-    try {
-        const batches = await PackagingBatch.find()
-            .populate(
-                "productId",
-                "name category weight price purchaseCost"
-            )
-            .populate(
-                "bulkStockId",
-                "productName category"
-            )
-            .sort({
-                packagingDate: -1,
-                createdAt: -1
-            });
-
-        return res.status(200).json({
-            message: "Packaging history fetched successfully.",
-
-            summary: {
-                totalBatches: batches.length,
-
-                totalPacks: batches.reduce(
-                    (total, batch) =>
-                        total + Number(batch.numberOfPacks || 0),
-                    0
-                ),
-
-                totalGramsUsed: batches.reduce(
-                    (total, batch) =>
-                        total + Number(batch.totalGramsUsed || 0),
-                    0
-                ),
-
-                totalPackagingCost: batches.reduce(
-                    (total, batch) =>
-                        total + Number(batch.totalPackagingCost || 0),
-                    0
-                )
-            },
-
-            data: batches
-        });
-
-    } catch (error) {
-        next(error);
-    }
-};
 
 // =====================================
 // CREATE PACKAGING
@@ -1280,4 +1231,87 @@ export const updatePackagedStock = async (req, res, next) => {
             await session.endSession();
         }
     }
+};
+
+
+
+// =====================================
+// GET PACKAGING HISTORY
+// =====================================
+export const getPackagingHistory = async (req, res, next) => {
+  try {
+    const { fromDate, toDate, timezoneOffset = "0" } = req.query;
+
+    const filter = {};
+
+    if (fromDate || toDate) {
+      const isValidDate = (value) => {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+
+        const date = new Date(`${value}T00:00:00.000Z`);
+
+        return (
+          !Number.isNaN(date.getTime()) &&
+          date.toISOString().slice(0, 10) === value
+        );
+      };
+
+      if (!fromDate || !toDate || !isValidDate(fromDate) || !isValidDate(toDate)) {
+        return res.status(400).json({
+          message: "Please provide valid fromDate and toDate in YYYY-MM-DD format."
+        });
+      }
+
+      if (fromDate > toDate) {
+        return res.status(400).json({
+          message: "fromDate cannot be greater than toDate."
+        });
+      }
+
+      const offset = Number(timezoneOffset);
+
+      if (!Number.isInteger(offset) || offset < -840 || offset > 840) {
+        return res.status(400).json({
+          message: "Invalid timezoneOffset."
+        });
+      }
+
+      const startDate = new Date(`${fromDate}T00:00:00.000Z`);
+      startDate.setUTCMinutes(startDate.getUTCMinutes() + offset);
+
+      const endDate = new Date(`${toDate}T00:00:00.000Z`);
+      endDate.setUTCDate(endDate.getUTCDate() + 1);
+      endDate.setUTCMinutes(endDate.getUTCMinutes() + offset);
+
+      filter.packagingDate = {
+        $gte: startDate,
+        $lt: endDate
+      };
+    }
+
+    const batches = await PackagingBatch.find(filter)
+      .populate("productId", "name category weight price purchaseCost")
+      .populate("bulkStockId", "productName category")
+      .sort({ packagingDate: -1, createdAt: -1 });
+
+    return res.status(200).json({
+      message: "Packaging history fetched successfully.",
+      summary: {
+        totalBatches: batches.length,
+        totalPacks: batches.reduce(
+          (sum, batch) => sum + (batch.numberOfPacks || 0), 0
+        ),
+        totalGramsUsed: batches.reduce(
+          (sum, batch) => sum + (batch.totalGramsUsed || 0), 0
+        ),
+        totalPackagingCost: batches.reduce(
+          (sum, batch) => sum + (batch.totalPackagingCost || 0), 0
+        )
+      },
+      data: batches
+    });
+
+  } catch (error) {
+    next(error);
+  }
 };

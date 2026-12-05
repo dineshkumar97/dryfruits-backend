@@ -9,24 +9,32 @@ import {
     updatePackagedStock
 } from "../controllers/inventoryController.js";
 
+import {
+    getPackingManagementData
+} from "../controllers/packingManagementController.js";
+
 import verifyToken, {
     authorizeRoles
 } from "../middleware/verifyToken.js";
 
 const router = express.Router();
 
-// All inventory APIs require authentication
 router.use(verifyToken);
 
-// Product inventory
-// ADMIN and CUSTOMER can view inventory
+// GET ALL PACKING MANAGEMENT DATA (ONE API)
+router.get(
+    "/packing-management",
+    authorizeRoles("ADMIN"),
+    getPackingManagementData
+);
+
+// EXISTING INVENTORY APIs
 router.get(
     "/",
     authorizeRoles("ADMIN", "CUSTOMER"),
     getInventory
 );
 
-// ADMIN only
 router.put(
     "/:id",
     authorizeRoles("ADMIN"),
@@ -39,7 +47,6 @@ router.patch(
     adjustStock
 );
 
-// Packaging - ADMIN only
 router.post(
     "/package",
     authorizeRoles("ADMIN"),
@@ -52,7 +59,6 @@ router.get(
     getPackagingHistory
 );
 
-// Packaged stock correction - ADMIN only
 router.patch(
     "/:id/packaged-stock",
     authorizeRoles("ADMIN"),

@@ -11,13 +11,16 @@ import {
   getAdminStockSummary,
   cancelCustomerOrder
 } from '../controllers/orderController.js';
+
 import verifyToken, {
-  authorizeRoles
+  authorizeRoles,
+  optionalVerifyToken
 } from '../middleware/verifyToken.js';
+
 const router = express.Router();
 
-// Customer: Place order without login
-router.post('/', createOrder);
+// Customer: Place order with or without login
+router.post('/', optionalVerifyToken, createOrder);
 
 // Admin: Get all orders
 router.get(
@@ -44,7 +47,12 @@ router.get(
 );
 
 // Customer: Get logged-in customer orders
-router.get('/my-orders', verifyToken, getMyOrders);
+router.get(
+  '/my-orders',
+  verifyToken,
+  getMyOrders
+);
+
 // Customer: Cancel order (only Confirmed orders)
 router.put(
   '/:orderId/cancel',
@@ -62,7 +70,12 @@ router.put(
 );
 
 // View single order
-router.get('/:orderId', verifyToken, getOrderById);
+router.get(
+  '/:orderId',
+  verifyToken,
+  getOrderById
+);
+
 // Admin: Get stock summary
 router.get(
   '/admin/stock-summary',

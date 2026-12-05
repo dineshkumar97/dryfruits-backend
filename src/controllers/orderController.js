@@ -585,7 +585,60 @@ export const createOrder = async (req, res) => {
 
             customerCreated = false;
 
+            // Verify logged-in user
+            if (req.user) {
+
+                // Only active customers can place orders
+                if (
+                    req.user.role !== 'CUSTOMER' ||
+                    req.user.status !== 'ACTIVE'
+                ) {
+                    const error = new Error(
+                        'Only active customer accounts can place orders.'
+                    );
+
+                    error.statusCode = 403;
+                    throw error;
+                }
+
+                // Logged-in customer must use registered mobile
+                if (String(req.user.phone) !== mobile) {
+                    const error = new Error(
+                        'Please use your registered mobile number to place an order.'
+                    );
+
+                    error.statusCode = 409;
+                    throw error;
+                }
+
+                // Verify that the mobile belongs to the logged-in account
+                if (
+                    !user ||
+                    String(req.user._id) !== String(user._id)
+                ) {
+                    const error = new Error(
+                        'Your customer account could not be verified. Please login again.'
+                    );
+
+                    error.statusCode = 403;
+                    throw error;
+                }
+            }
+
             if (user) {
+
+                // Guest cannot use an already registered mobile
+                if (!req.user) {
+                    const error = new Error(
+                        'This mobile number is already registered. Please login to continue.'
+                    );
+
+                    error.statusCode = 409;
+                    error.field = 'mobile';
+
+                    throw error;
+                }
+
                 if (user.role !== 'CUSTOMER') {
                     const error = new Error(
                         'This mobile number cannot be used for customer checkout.'
@@ -613,6 +666,7 @@ export const createOrder = async (req, res) => {
                 await user.save({ session });
 
             } else {
+
                 // 10. Generate unique customer ID
                 const lastUser = await UserDetails.findOne({
                     uniqueUserId: {
@@ -1107,6 +1161,8 @@ export const updateOrderStatus = async (req, res) => {
 // GET REGISTERED CUSTOMERS
 // =====================================
 
+
+
 export const getRegisteredCustomers = async (req, res) => {
     try {
         // 1. Fetch registered customers
@@ -1119,21 +1175,110 @@ export const getRegisteredCustomers = async (req, res) => {
             .sort({ createdAt: -1 })
             .lean();
 
-        // 2. Fetch customer order details
+        // 2. Fetch customer order details and calculate totals
         const customerDetails = await Promise.all(
             customers.map(async (user) => {
 
-                const latestOrder = await Order.findOne({
-                    userId: user._id
-                })
-                    .sort({ createdAt: -1 })
-                    .select('customer')
-                    .lean();
+                const [latestOrder, orderSummary] = await Promise.all([
+                    // Get latest order customer details
+                    Order.findOne({
+                        userId: user._id
+                    })
+                        .sort({ createdAt: -1 })
+                        .select('customer')
+                        .lean(),
 
-                const totalOrders = await Order.countDocuments({
-                    userId: user._id
-                });
+                    // Calculate order count and amount by status
+                    Order.aggregate([
+                        {
+                            $match: {
+                                userId: user._id
+                            }
+                        },
+                        {
+                            $group: {
+                                _id: '$status',
+                                totalOrders: {
+                                    $sum: 1
+                                },
+                                totalAmount: {
+                                    $sum: {
+                                        $ifNull: ['$totalAmount', 0]
+                                    }
+                                }
+                            }
+                        }
+                    ])
+                ]);
 
+                // 3. Initialize status summary
+                const statusSummary = {
+                    pending: {
+                        orders: 0,
+                        amount: 0
+                    },
+                    confirmed: {
+                        orders: 0,
+                        amount: 0
+                    },
+                    processing: {
+                        orders: 0,
+                        amount: 0
+                    },
+                    shipped: {
+                        orders: 0,
+                        amount: 0
+                    },
+                    outForDelivery: {
+                        orders: 0,
+                        amount: 0
+                    },
+                    delivered: {
+                        orders: 0,
+                        amount: 0
+                    },
+                    cancelled: {
+                        orders: 0,
+                        amount: 0
+                    },
+                    rejected: {
+                        orders: 0,
+                        amount: 0
+                    }
+                };
+
+                // 4. Map database status values
+                const statusMap = {
+                    Pending: 'pending',
+                    Confirmed: 'confirmed',
+                    Processing: 'processing',
+                    Shipped: 'shipped',
+                    'Out for Delivery': 'outForDelivery',
+                    Delivered: 'delivered',
+                    Cancelled: 'cancelled',
+                    Rejected: 'rejected'
+                };
+
+                let totalOrders = 0;
+                let totalAmount = 0;
+
+                // 5. Fill status-wise order details
+                for (const item of orderSummary) {
+
+                    const key = statusMap[item._id];
+
+                    if (key) {
+                        statusSummary[key] = {
+                            orders: item.totalOrders,
+                            amount: item.totalAmount
+                        };
+                    }
+
+                    totalOrders += item.totalOrders;
+                    totalAmount += item.totalAmount;
+                }
+
+                // 6. Return customer details
                 return {
                     _id: user._id,
                     uniqueUserId: user.uniqueUserId,
@@ -1161,12 +1306,14 @@ export const getRegisteredCustomers = async (req, res) => {
                     pincode:
                         latestOrder?.customer?.pincode || '',
 
-                    totalOrders
+                    totalOrders,
+                    totalAmount,
+                    statusSummary
                 };
             })
         );
 
-        // 3. Calculate delivered revenue
+        // 7. Calculate overall delivered revenue
         const revenueResult = await Order.aggregate([
             {
                 $match: {
@@ -1177,21 +1324,28 @@ export const getRegisteredCustomers = async (req, res) => {
                 $group: {
                     _id: null,
                     totalRevenue: {
-                        $sum: '$totalAmount'
+                        $sum: {
+                            $ifNull: ['$totalAmount', 0]
+                        }
+                    },
+                    totalDeliveredOrders: {
+                        $sum: 1
                     }
                 }
             }
         ]);
 
         const totalRevenue =
-            revenueResult.length > 0
-                ? revenueResult[0].totalRevenue
-                : 0;
+            revenueResult[0]?.totalRevenue || 0;
 
-        // 4. Send response
+        const totalDeliveredOrders =
+            revenueResult[0]?.totalDeliveredOrders || 0;
+
+        // 8. Send response
         return res.status(200).json({
             success: true,
             totalRevenue,
+            totalDeliveredOrders,
             customers: customerDetails
         });
 
@@ -1208,38 +1362,76 @@ export const getRegisteredCustomers = async (req, res) => {
     }
 };
 
+
+
 // =====================================
 // ADMIN REPORTS
 // =====================================
+
 
 export const getAdminReports = async (req, res) => {
   try {
     const { from, to } = req.query;
 
-    // Date filter
-    const endDate = to
-      ? new Date(`${to}T00:00:00.000Z`)
-      : new Date();
+    // Date filter - India Standard Time (IST)
+    const getISTDateString = (date = new Date()) => {
+      return new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      }).format(date);
+    };
 
-    const startDate = from
-      ? new Date(`${from}T00:00:00.000Z`)
-      : new Date(endDate.getTime() - 29 * 24 * 60 * 60 * 1000);
+    const parseISTDate = (dateString) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateString || '')) {
+        return null;
+      }
 
-    if (
-      Number.isNaN(startDate.getTime()) ||
-      Number.isNaN(endDate.getTime()) ||
-      startDate > endDate
-    ) {
+      const [year, month, day] = dateString.split('-').map(Number);
+      const checkDate = new Date(Date.UTC(year, month - 1, day));
+
+      if (
+        checkDate.getUTCFullYear() !== year ||
+        checkDate.getUTCMonth() !== month - 1 ||
+        checkDate.getUTCDate() !== day
+      ) {
+        return null;
+      }
+
+      return new Date(
+        Date.UTC(year, month - 1, day) - (330 * 60 * 1000)
+      );
+    };
+
+    const todayIST = getISTDateString();
+    const endDateString = to || todayIST;
+
+    const startDateString = from || (() => {
+      const [year, month, day] = endDateString.split('-').map(Number);
+      const previousDate = new Date(
+        Date.UTC(year, month - 1, day - 29)
+      );
+
+      return [
+        previousDate.getUTCFullYear(),
+        String(previousDate.getUTCMonth() + 1).padStart(2, '0'),
+        String(previousDate.getUTCDate()).padStart(2, '0')
+      ].join('-');
+    })();
+
+    const startDate = parseISTDate(startDateString);
+    const endDate = parseISTDate(endDateString);
+
+    if (!startDate || !endDate || startDate > endDate) {
       return res.status(400).json({
         success: false,
         message: 'Invalid report date range.'
       });
     }
 
-    const exclusiveEndDate = new Date(endDate);
-
-    exclusiveEndDate.setUTCDate(
-      exclusiveEndDate.getUTCDate() + 1
+    const exclusiveEndDate = new Date(
+      endDate.getTime() + 24 * 60 * 60 * 1000
     );
 
     const dateFilter = {
@@ -1331,7 +1523,7 @@ export const getAdminReports = async (req, res) => {
         { $sort: { count: -1 } }
       ]),
 
-      // 3. Daily sales
+      // 3. Daily sales - IST
       Order.aggregate([
         { $match: cancelledFilter },
         {
@@ -1340,7 +1532,7 @@ export const getAdminReports = async (req, res) => {
               $dateToString: {
                 format: '%Y-%m-%d',
                 date: '$createdAt',
-                timezone: 'UTC'
+                timezone: 'Asia/Kolkata'
               }
             },
             revenue: { $sum: '$totalAmount' },
@@ -1523,7 +1715,7 @@ export const getAdminReports = async (req, res) => {
 
     for (const product of productSales) {
       const category =
-        productCategoryMap.get(product.productId) ||
+        productCategoryMap.get(String(product.productId)) ||
         'Uncategorized';
 
       const existing = categoryMap.get(category) || {
@@ -1659,8 +1851,9 @@ export const getAdminReports = async (req, res) => {
       message: 'Reports fetched successfully.',
 
       filters: {
-        from: startDate.toISOString().slice(0, 10),
-        to: endDate.toISOString().slice(0, 10)
+        from: startDateString,
+        to: endDateString,
+        timezone: 'Asia/Kolkata'
       },
 
       summary: {
