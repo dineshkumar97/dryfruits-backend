@@ -33,9 +33,10 @@ app.use(helmet());
 
 const allowedOrigins = [
   "http://localhost:4200",
-  "https://main.d278yotn95mf53.amplifyapp.com"
+  "https://main.d278yotn95mf53.amplifyapp.com",
+  "https://ratasreenutrix.com",
+  "https://www.ratasreenutrix.com"
 ];
-
 app.use(
   cors({
     origin: allowedOrigins,
