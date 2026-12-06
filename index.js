@@ -55,6 +55,7 @@ app.use(
     credentials: true
   })
 );
+console.log("CORS CONFIG LOADED:", allowedOrigins);
 
 // =====================================================
 // BODY PARSER
