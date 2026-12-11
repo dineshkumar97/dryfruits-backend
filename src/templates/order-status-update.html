@@ -4,85 +4,174 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Order Update - RATASREE NUTRIX</title>
+    <title>Order Delivered - RATASREE NUTRIX</title>
 </head>
-<body style="margin:0;padding:20px;background:#f7f5ed;font-family:Arial,sans-serif;color:#333;">
-    <table width="100%" cellpadding="0" cellspacing="0">
+
+<body style="margin:0;padding:0;background-color:#f7f5ed;font-family:Arial,Helvetica,sans-serif;color:#333;">
+
+    <table width="100%" cellpadding="0" cellspacing="0" border="0"
+        style="background-color:#f7f5ed;padding:30px 12px;">
+
         <tr>
             <td align="center">
-                <table width="600" cellpadding="0" cellspacing="0"
-                    style="max-width:600px;width:100%;background:#ffffff;border-radius:10px;overflow:hidden;">
 
+                <table width="600" cellpadding="0" cellspacing="0" border="0"
+                    style="max-width:600px;width:100%;background:#ffffff;border-radius:12px;overflow:hidden;">
+
+                    <!-- Brand Header -->
                     <tr>
-                        <td style="background:#173b2b;padding:25px;text-align:center;">
-                            <h1 style="margin:0;color:#e8c77a;">RATASREE NUTRIX</h1>
-                            <p style="margin:8px 0 0;color:#ffffff;font-size:12px;">
+                        <td align="center"
+                            style="background-color:#173b2b;padding:30px 20px;">
+
+                            <h1 style="margin:0;color:#e8c77a;font-size:27px;letter-spacing:2px;">
+                                RATASREE NUTRIX
+                            </h1>
+
+                            <p style="margin:8px 0 0;color:#ffffff;font-size:12px;letter-spacing:3px;">
                                 PREMIUM DRY FRUITS
                             </p>
+
                         </td>
                     </tr>
 
+                    <!-- Main Content -->
                     <tr>
-                        <td style="padding:25px;">
-                            <h2 style="color:#173b2b;">{{heading}}</h2>
+                        <td style="padding:35px 30px 20px;">
 
-                            <p>Hello <strong>{{name}}</strong>,</p>
+                            <h2 style="margin:0 0 18px;color:#173b2b;font-size:25px;text-align:center;">
+                                Your Order Has Been Delivered!
+                            </h2>
 
-                            <p>{{statusMessage}}</p>
+                            <p style="font-size:15px;line-height:1.7;margin:0 0 12px;">
+                                Hello <strong>{{name}}</strong>,
+                            </p>
 
-                            <table width="100%" cellpadding="10"
-                                style="background:#f7f5ed;border-radius:6px;">
-                                <tr>
-                                    <td>Order ID</td>
-                                    <td align="right"><strong>{{orderId}}</strong></td>
-                                </tr>
-                                <tr>
-                                    <td>Order Status</td>
-                                    <td align="right"><strong>{{status}}</strong></td>
-                                </tr>
-                                <tr>
-                                    <td>Delivery Date</td>
-                                    <td align="right">{{deliveryDate}}</td>
-                                </tr>
-                            </table>
-
-                            <h3 style="color:#173b2b;margin-top:25px;">Items Delivered</h3>
-
-                            {{items}}
-
-                            <h3 style="color:#173b2b;margin-top:25px;">Payment Details</h3>
-
-                            <table width="100%" cellpadding="8">
-                                <tr>
-                                    <td>Payment Method</td>
-                                    <td align="right">{{paymentMethod}}</td>
-                                </tr>
-                                <tr>
-                                    <td><strong>Total Amount</strong></td>
-                                    <td align="right"><strong>{{totalAmount}}</strong></td>
-                                </tr>
-                            </table>
-
-                            <p style="margin-top:25px;line-height:1.6;">
+                            <p style="font-size:15px;line-height:1.7;margin:0 0 25px;">
+                                Your order has been successfully delivered.
                                 We hope you enjoy your purchase!
                             </p>
 
-                            <p>
-                                Thank you for shopping with
-                                <strong>RATASREE NUTRIX!</strong>
-                            </p>
+                            <!-- Order Details -->
+                            <h3 style="color:#173b2b;font-size:18px;border-bottom:2px solid #e8c77a;padding-bottom:10px;">
+                                Order Details
+                            </h3>
+
+                            <table width="100%" cellpadding="10" cellspacing="0"
+                                style="font-size:14px;border-collapse:collapse;">
+
+                                <tr>
+                                    <td style="color:#666;border-bottom:1px solid #eee;">
+                                        Order ID
+                                    </td>
+                                    <td align="right" style="font-weight:bold;border-bottom:1px solid #eee;">
+                                        {{orderId}}
+                                    </td>
+                                </tr>
+
+                                <tr>
+                                    <td style="color:#666;border-bottom:1px solid #eee;">
+                                        Order Status
+                                    </td>
+                                    <td align="right" style="font-weight:bold;color:#218838;border-bottom:1px solid #eee;">
+                                        {{status}}
+                                    </td>
+                                </tr>
+
+                                <tr>
+                                    <td style="color:#666;border-bottom:1px solid #eee;">
+                                        Delivery Date
+                                    </td>
+                                    <td align="right" style="font-weight:bold;border-bottom:1px solid #eee;">
+                                        {{deliveryDate}}
+                                    </td>
+                                </tr>
+
+                            </table>
+
+                            <!-- Delivered Items -->
+                            <h3 style="color:#173b2b;font-size:18px;margin-top:30px;border-bottom:2px solid #e8c77a;padding-bottom:10px;">
+                                Items Delivered
+                            </h3>
+
+                            <table width="100%" cellpadding="0" cellspacing="0"
+                                style="font-size:14px;border-collapse:collapse;">
+                                <tbody>
+                                    {{items}}
+                                </tbody>
+
+                            </table>
+
+                            <!-- Payment Details -->
+                            <h3 style="color:#173b2b;font-size:18px;margin-top:30px;border-bottom:2px solid #e8c77a;padding-bottom:10px;">
+                                Payment Details
+                            </h3>
+
+                            <table width="100%" cellpadding="10" cellspacing="0"
+                                style="font-size:14px;border-collapse:collapse;">
+
+                                <tr>
+                                    <td style="color:#666;border-bottom:1px solid #eee;">
+                                        Payment Method
+                                    </td>
+                                    <td align="right" style="font-weight:bold;border-bottom:1px solid #eee;">
+                                        {{paymentMethod}}
+                                    </td>
+                                </tr>
+
+                                <tr>
+                                    <td style="font-size:16px;font-weight:bold;color:#173b2b;">
+                                        Total Amount
+                                    </td>
+                                    <td align="right" style="font-size:18px;font-weight:bold;color:#173b2b;">
+                                        {{totalAmount}}
+                                    </td>
+                                </tr>
+
+                            </table>
+
+                            <!-- Thank You -->
+                            <div style="text-align:center;margin-top:35px;padding:22px;background-color:#f7f5ed;border-radius:8px;">
+
+                                <p style="margin:0 0 12px;font-size:16px;color:#173b2b;font-weight:bold;">
+                                    Thank you for shopping with us!
+                                </p>
+
+                                <p style="margin:0;font-size:14px;color:#666;line-height:1.6;">
+                                    We appreciate your trust in RATASREE NUTRIX.
+                                    Enjoy our premium quality dry fruits!
+                                </p>
+
+                            </div>
+
                         </td>
                     </tr>
 
+                    <!-- Footer -->
                     <tr>
-                        <td style="background:#173b2b;padding:18px;text-align:center;color:#ffffff;font-size:12px;">
-                            RATASREE NUTRIX – Premium Quality. Trusted Goodness.
+                        <td align="center"
+                            style="background-color:#173b2b;padding:22px 15px;">
+
+                            <p style="margin:0;color:#e8c77a;font-size:13px;font-weight:bold;">
+                                RATASREE NUTRIX
+                            </p>
+
+                            <p style="margin:7px 0 0;color:#ffffff;font-size:12px;">
+                                Premium Quality. Trusted Goodness.
+                            </p>
+
+                            <p style="margin:12px 0 0;color:#cccccc;font-size:11px;">
+                                This is an automated order delivery confirmation email.
+                            </p>
+
                         </td>
                     </tr>
 
                 </table>
+
             </td>
         </tr>
+
     </table>
+
 </body>
 </html>

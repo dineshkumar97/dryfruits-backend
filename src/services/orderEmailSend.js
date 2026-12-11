@@ -9,8 +9,23 @@ const __dirname = path.dirname(__filename);
 
 const templatePath = path.join(
     __dirname,
-    '../templates//order-confirmation.html'
+    '../templates/order-confirmation.html'
 );
+
+// Load template once when the service starts.
+const emailTemplate = fs.readFileSync(templatePath, 'utf8');
+
+// Reuse the SMTP connection.
+const transporter = nodemailer.createTransport({
+    service: 'gmail',
+    auth: {
+        user: process.env.EMAIL_USER,
+        pass: process.env.EMAIL_PASSWORD?.replace(/\s/g, '')
+    },
+    pool: true,
+    maxConnections: 3,
+    maxMessages: 100
+});
 
 const escapeHtml = (value) =>
     String(value ?? '').replace(/[&<>"']/g, (character) => ({
@@ -26,46 +41,20 @@ const formatCurrency = (value) =>
 
 export const orderEmailSend = async ({ order }) => {
     const emailUser = process.env.EMAIL_USER;
-    const emailPassword = process.env.EMAIL_PASSWORD;
-
     const customerEmail = order?.customer?.email?.trim();
-console.log('Order email diagnostics:', {
-    customerEmailPresent: Boolean(customerEmail),
-    customerEmailValid:
-        /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail || ''),
-    emailUserPresent: Boolean(emailUser),
-    emailPasswordPresent: Boolean(emailPassword)
-});
-    // Validate email configuration and customer email.
+
     if (
         !customerEmail ||
         !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail) ||
         !emailUser ||
-        !emailPassword
+        !process.env.EMAIL_PASSWORD
     ) {
-        console.log(
-            'Order email skipped: missing or invalid email configuration/customer email.'
-        );
+        console.log('Order email skipped: invalid email or missing configuration.');
         return;
     }
 
-    if (!fs.existsSync(templatePath)) {
-        throw new Error(
-            `Order email template not found: ${templatePath}`
-        );
-    }
+    let html = emailTemplate;
 
-    const transporter = nodemailer.createTransport({
-        service: 'gmail',
-        auth: {
-            user: emailUser,
-            pass: emailPassword.replace(/\s/g, '')
-        }
-    });
-
-    let html = fs.readFileSync(templatePath, 'utf8');
-
-    // Generate order item rows.
     const itemsHtml = (order.items || []).map(item => `
         <tr>
             <td style="padding:12px;border-bottom:1px solid #eee;">
@@ -73,15 +62,11 @@ console.log('Order email diagnostics:', {
                 <br>
                 <small>${escapeHtml(item.weight)}</small>
             </td>
-
             <td style="padding:12px;text-align:center;border-bottom:1px solid #eee;">
                 ${Number(item.quantity) || 0}
             </td>
-
             <td style="padding:12px;text-align:right;border-bottom:1px solid #eee;">
-                ${formatCurrency(
-                    Number(item.price) * Number(item.quantity)
-                )}
+                ${formatCurrency(Number(item.price) * Number(item.quantity))}
             </td>
         </tr>
     `).join('');
@@ -104,12 +89,10 @@ console.log('Order email diagnostics:', {
         totalAmount: formatCurrency(order.totalAmount)
     };
 
-    // Replace template placeholders.
     for (const [key, value] of Object.entries(replacements)) {
         html = html.replaceAll(`{{${key}}}`, value);
     }
 
-    // Plain-text fallback.
     const text = [
         `Hello ${order.customer?.name || 'Customer'},`,
         '',
@@ -136,7 +119,5 @@ console.log('Order email diagnostics:', {
         html
     });
 
-    console.log(
-        `Order confirmation email sent to ${customerEmail}`
-    );
+    console.log(`Order confirmation email sent to ${customerEmail}`);
 };

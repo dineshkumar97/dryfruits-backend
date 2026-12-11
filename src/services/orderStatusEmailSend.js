@@ -40,24 +40,25 @@ const formatDate = (value) => {
     });
 };
 
-export const orderStatusEmailSend = async ({
-    order,
-    previousStatus
-}) => {
+export const orderStatusEmailSend = async ({ order }) => {
+    // Send status email only when order is delivered.
+    if (order.status !== 'Delivered') {
+        return;
+    }
+
     const emailUser = process.env.EMAIL_USER;
     const emailPassword = process.env.EMAIL_PASSWORD;
     const customerEmail = order.customer?.email;
 
     if (!emailUser || !emailPassword) {
-        console.log('Status email skipped: missing email configuration.');
-        return;
+        throw new Error('Email configuration is missing.');
     }
 
     if (
         typeof customerEmail !== 'string' ||
         !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail)
     ) {
-        console.log('Status email skipped: invalid customer email.');
+        console.log('Delivery email skipped: invalid customer email.');
         return;
     }
 
@@ -70,30 +71,13 @@ export const orderStatusEmailSend = async ({
         auth: {
             user: emailUser,
             pass: emailPassword.replace(/\s/g, '')
-        }
+        },
+        pool: true,
+        maxConnections: 3,
+        maxMessages: 100
     });
 
     let html = fs.readFileSync(templatePath, 'utf8');
-
-    const isDelivered = order.status === 'Delivered';
-
-    const heading = {
-        Confirmed: 'Your Order Is Confirmed!',
-        Processing: 'Your Order Is Being Prepared!',
-        Shipped: 'Your Order Has Been Shipped!',
-        'Out for Delivery': 'Your Order Is Out for Delivery!',
-        Delivered: 'Your Order Has Been Delivered!',
-        Cancelled: 'Your Order Has Been Cancelled!'
-    }[order.status] || 'Your Order Has Been Updated!';
-
-    const statusMessage = {
-        Confirmed: 'We have received your order and will prepare it with care.',
-        Processing: 'We are carefully preparing your order.',
-        Shipped: 'Your order is on its way!',
-        'Out for Delivery': 'Your order is on its way to your doorstep!',
-        Delivered: 'Your order has been successfully delivered. We hope you enjoy your purchase!',
-        Cancelled: 'Your order has been cancelled.'
-    }[order.status] || 'Your order status has been updated.';
 
     const itemsHtml = (order.items || []).map(item => `
         <tr>
@@ -107,8 +91,8 @@ export const orderStatusEmailSend = async ({
             </td>
             <td align="right" style="padding:10px;border-bottom:1px solid #eee;">
                 ${formatCurrency(
-                    Number(item.price) * Number(item.quantity)
-                )}
+        Number(item.price) * Number(item.quantity)
+    )}
             </td>
         </tr>
     `).join('');
@@ -127,20 +111,14 @@ export const orderStatusEmailSend = async ({
         </table>
     `;
 
-    const deliveryDate = isDelivered
-        ? formatDate(
-            order.deliveredAt ||
-            order.updatedAt ||
-            new Date()
-        )
-        : 'Not applicable';
+    const deliveryDate = formatDate(
+        order.deliveredAt || order.updatedAt
+    );
 
     const replacements = {
-        heading: escapeHtml(heading),
         name: escapeHtml(order.customer?.name),
-        statusMessage: escapeHtml(statusMessage),
         orderId: escapeHtml(order.orderId || order._id),
-        status: escapeHtml(order.status),
+        status: 'Delivered',
         deliveryDate: escapeHtml(deliveryDate),
         items: itemsTable,
         paymentMethod: escapeHtml(order.paymentMethod),
@@ -154,21 +132,19 @@ export const orderStatusEmailSend = async ({
     await transporter.sendMail({
         from: `"RATASREE NUTRIX" <${emailUser}>`,
         to: customerEmail,
-        subject: `${heading} - ${order.orderId || order._id}`,
+        subject: `Your Order Has Been Delivered - ${order.orderId || order._id}`,
         text: [
             `Hello ${order.customer?.name || ''},`,
             '',
-            statusMessage,
-            `Order ID: ${order.orderId || order._id}`,
-            `Status: ${order.status}`,
+            `Your order ${order.orderId || order._id} has been successfully delivered!`,
+            `Delivery Date: ${deliveryDate}`,
             `Payment Method: ${order.paymentMethod}`,
             `Total Amount: ${formatCurrency(order.totalAmount)}`,
-            `Delivery Date: ${deliveryDate}`,
             '',
             'Thank you for shopping with RATASREE NUTRIX!'
         ].join('\n'),
         html
     });
 
-    console.log(`Order status email sent to ${customerEmail}`);
+    console.log(`Delivery confirmation email sent to ${customerEmail}`);
 };
