@@ -6,7 +6,8 @@ import mongoose from 'mongoose';
 import Product from '../models/Product.js';
 import PackagingBatch from '../models/PackagingBatch.js';
 import StoreSettings from '../models/StoreSettings.js';
-
+import { orderEmailSend } from '../services/orderEmailSend.js';
+import { orderStatusEmailSend } from '../services/orderStatusEmailSend.js';
 // =====================================
 // CONSTANTS
 // =====================================
@@ -29,6 +30,30 @@ const LOW_STOCK_THRESHOLD = 5;
 const emailIsValid = (email) =>
     typeof email === 'string' &&
     /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+
+// =====================================
+// HELPER: TRACKING HISTORY
+// =====================================
+
+const addTrackingEvent = (
+    order,
+    {
+        status,
+        note = '',
+        updatedBy = 'SYSTEM'
+    }
+) => {
+    if (!Array.isArray(order.trackingHistory)) {
+        order.trackingHistory = [];
+    }
+
+    order.trackingHistory.push({
+        status,
+        note: String(note || '').trim(),
+        updatedAt: new Date(),
+        updatedBy
+    });
+};
 
 // =====================================
 // HELPER: FIFO PACKAGING BATCH ALLOCATION
@@ -149,7 +174,7 @@ const restoreOrderStock = async (order, session) => {
             0
         );
 
-        // Legacy orders cannot be restored automatically
+        // Legacy orders cannot be restored automatically.
         if (
             allocations.length === 0 ||
             allocatedQuantity !== Number(item.quantity)
@@ -171,7 +196,7 @@ const restoreOrderStock = async (order, session) => {
             throw error;
         }
 
-        // Restore exact batch quantities
+        // Restore exact packaging batch quantities.
         for (const allocation of allocations) {
             const quantity = Number(allocation.quantity);
 
@@ -241,7 +266,7 @@ const restoreOrderStock = async (order, session) => {
             }
         }
 
-        // Restore finished product stock
+        // Restore finished product stock.
         const product = await Product.findByIdAndUpdate(
             item.productId,
             {
@@ -270,6 +295,7 @@ const restoreOrderStock = async (order, session) => {
 // CREATE CUSTOMER ORDER
 // =====================================
 
+
 export const createOrder = async (req, res) => {
     const session = await mongoose.startSession();
 
@@ -286,7 +312,7 @@ export const createOrder = async (req, res) => {
                 paymentMethod
             } = req.body;
 
-            // 1. Validate customer details
+            // 1. Validate customer details.
             const name = customer?.name?.trim();
             const mobile = customer?.mobile?.trim();
             const email =
@@ -329,7 +355,7 @@ export const createOrder = async (req, res) => {
                 throw error;
             }
 
-            // 2. Validate order items
+            // 2. Validate order items.
             if (!Array.isArray(items) || items.length === 0) {
                 const error = new Error(
                     'Order must contain at least one product.'
@@ -340,10 +366,7 @@ export const createOrder = async (req, res) => {
             }
 
             if (!['COD', 'ONLINE'].includes(paymentMethod)) {
-                const error = new Error(
-                    'Invalid payment method.'
-                );
-
+                const error = new Error('Invalid payment method.');
                 error.statusCode = 400;
                 throw error;
             }
@@ -363,7 +386,7 @@ export const createOrder = async (req, res) => {
                 throw error;
             }
 
-            // 3. Combine duplicate product quantities
+            // 3. Combine duplicate product quantities.
             const productQuantities = new Map();
 
             for (const item of items) {
@@ -376,7 +399,7 @@ export const createOrder = async (req, res) => {
                 );
             }
 
-            // 4. Deduct product stock
+            // 4. Deduct product stock.
             const productMap = new Map();
 
             for (const [productId, quantity] of productQuantities) {
@@ -417,7 +440,7 @@ export const createOrder = async (req, res) => {
                 productMap.set(productId, product);
             }
 
-            // 5. Allocate packaging batches and calculate purchase cost
+            // 5. Allocate packaging batches.
             const orderItems = [];
 
             for (const item of items) {
@@ -460,15 +483,13 @@ export const createOrder = async (req, res) => {
                     price: product.price,
                     oldPrice: product.oldPrice,
                     quantity,
-
                     batchAllocations: batchResult.allocations,
-
                     purchaseCost,
                     totalPurchaseCost
                 });
             }
 
-            // 6. Calculate subtotal from database product prices
+            // 6. Calculate subtotal from database prices.
             const calculatedSubtotal = Number(
                 orderItems.reduce(
                     (total, item) =>
@@ -489,12 +510,11 @@ export const createOrder = async (req, res) => {
                 throw error;
             }
 
-            // 7. Get delivery settings from MongoDB
+            // 7. Get delivery settings.
             let storeSettings = await StoreSettings.findOne({
                 isActive: true
             }).session(session);
 
-            // Create settings with schema defaults if missing
             if (!storeSettings) {
                 storeSettings = new StoreSettings({
                     isActive: true
@@ -526,7 +546,6 @@ export const createOrder = async (req, res) => {
             const freeDeliveryMinimum =
                 Number(charges.freeDeliveryMinimum);
 
-            // Validate settings
             const chargeValues = [
                 deliveryBaseCharge,
                 configuredDeliveryDiscount,
@@ -547,7 +566,7 @@ export const createOrder = async (req, res) => {
                 throw error;
             }
 
-            // 8. Calculate delivery charge
+            // 8. Calculate delivery charges.
             const isFreeDelivery =
                 calculatedSubtotal >= freeDeliveryMinimum;
 
@@ -562,14 +581,12 @@ export const createOrder = async (req, res) => {
                     )
                 );
 
-            // Actual discount applied to this order
             const deliveryDiscount = Number(
                 (
                     deliveryBaseCharge - deliveryCharge
                 ).toFixed(2)
             );
 
-            // Handling charge applies to every order
             const calculatedTotalAmount = Number(
                 (
                     calculatedSubtotal +
@@ -578,17 +595,14 @@ export const createOrder = async (req, res) => {
                 ).toFixed(2)
             );
 
-            // 9. Find existing customer
+            // 9. Find existing customer.
             user = await UserDetails.findOne({
                 phone: mobile
             }).session(session);
 
             customerCreated = false;
 
-            // Verify logged-in user
             if (req.user) {
-
-                // Only active customers can place orders
                 if (
                     req.user.role !== 'CUSTOMER' ||
                     req.user.status !== 'ACTIVE'
@@ -601,7 +615,6 @@ export const createOrder = async (req, res) => {
                     throw error;
                 }
 
-                // Logged-in customer must use registered mobile
                 if (String(req.user.phone) !== mobile) {
                     const error = new Error(
                         'Please use your registered mobile number to place an order.'
@@ -611,7 +624,6 @@ export const createOrder = async (req, res) => {
                     throw error;
                 }
 
-                // Verify that the mobile belongs to the logged-in account
                 if (
                     !user ||
                     String(req.user._id) !== String(user._id)
@@ -626,8 +638,6 @@ export const createOrder = async (req, res) => {
             }
 
             if (user) {
-
-                // Guest cannot use an already registered mobile
                 if (!req.user) {
                     const error = new Error(
                         'This mobile number is already registered. Please login to continue.'
@@ -635,7 +645,6 @@ export const createOrder = async (req, res) => {
 
                     error.statusCode = 409;
                     error.field = 'mobile';
-
                     throw error;
                 }
 
@@ -666,8 +675,7 @@ export const createOrder = async (req, res) => {
                 await user.save({ session });
 
             } else {
-
-                // 10. Generate unique customer ID
+                // 10. Generate customer ID.
                 const lastUser = await UserDetails.findOne({
                     uniqueUserId: {
                         $regex: /^NNDF\d+$/
@@ -693,7 +701,7 @@ export const createOrder = async (req, res) => {
                     10
                 );
 
-                // 11. Create customer
+                // 11. Create customer.
                 const createdUsers = await UserDetails.create(
                     [{
                         name,
@@ -711,7 +719,7 @@ export const createOrder = async (req, res) => {
                 customerCreated = true;
             }
 
-            // 12. Create order
+            // 12. Create order with initial tracking event.
             const createdOrders = await Order.create(
                 [{
                     orderId:
@@ -735,17 +743,27 @@ export const createOrder = async (req, res) => {
                     items: orderItems,
 
                     subtotal: calculatedSubtotal,
-
                     deliveryBaseCharge,
                     deliveryDiscount,
                     freeDeliveryMinimum,
                     deliveryCharge,
                     handlingCharge,
-
                     totalAmount: calculatedTotalAmount,
 
                     paymentMethod,
-                    status: 'Confirmed'
+                    status: 'Confirmed',
+
+                    trackingHistory: [{
+                        status: 'Confirmed',
+                        note: 'Your order has been successfully placed.',
+                        updatedAt: new Date(),
+                        updatedBy: 'SYSTEM'
+                    }],
+
+                    estimatedDeliveryDate: null,
+                    trackingNumber: '',
+                    courierName: '',
+                    trackingUrl: ''
                 }],
                 { session }
             );
@@ -753,7 +771,17 @@ export const createOrder = async (req, res) => {
             order = createdOrders[0];
         });
 
-        // 13. Success response
+        // 13. Send order confirmation email AFTER transaction commits.
+        try {
+            await orderEmailSend({ order });
+        } catch (emailError) {
+            console.error(
+                'Order confirmation email failed:',
+                emailError
+            );
+        }
+
+        // 14. Success response.
         const customerDetails = {
             _id: user._id,
             uniqueUserId: user.uniqueUserId,
@@ -876,7 +904,6 @@ export const cancelCustomerOrder = async (req, res) => {
             additionalComments = ''
         } = req.body;
 
-        // 1. Validate login
         if (!req.user?.id) {
             return res.status(401).json({
                 success: false,
@@ -884,7 +911,6 @@ export const cancelCustomerOrder = async (req, res) => {
             });
         }
 
-        // 2. Validate cancellation reason
         if (
             typeof reason !== 'string' ||
             !reason.trim() ||
@@ -907,8 +933,6 @@ export const cancelCustomerOrder = async (req, res) => {
         }
 
         await session.withTransaction(async () => {
-
-            // 3. Find order belonging to logged-in customer
             const order = await Order.findOne({
                 orderId: req.params.orderId,
                 userId: req.user.id
@@ -920,7 +944,6 @@ export const cancelCustomerOrder = async (req, res) => {
                 throw error;
             }
 
-            // 4. Check cancellation status
             if (order.status === 'Cancelled') {
                 const error = new Error(
                     'This order is already cancelled.'
@@ -939,7 +962,8 @@ export const cancelCustomerOrder = async (req, res) => {
                 throw error;
             }
 
-            // 5. Atomically update order status
+            const now = new Date();
+
             const updatedOrder = await Order.findOneAndUpdate(
                 {
                     _id: order._id,
@@ -953,7 +977,15 @@ export const cancelCustomerOrder = async (req, res) => {
                         'cancellation.additionalComments':
                             additionalComments.trim(),
                         'cancellation.cancelledBy': 'CUSTOMER',
-                        'cancellation.cancelledAt': new Date()
+                        'cancellation.cancelledAt': now
+                    },
+                    $push: {
+                        trackingHistory: {
+                            status: 'Cancelled',
+                            note: `Cancelled by customer. Reason: ${reason.trim()}`,
+                            updatedAt: now,
+                            updatedBy: 'CUSTOMER'
+                        }
                     }
                 },
                 {
@@ -971,13 +1003,11 @@ export const cancelCustomerOrder = async (req, res) => {
                 throw error;
             }
 
-            // 6. Restore product and packaging batch stock
             await restoreOrderStock(updatedOrder, session);
 
             cancelledOrder = updatedOrder;
         });
 
-        // 7. Success response
         return res.status(200).json({
             success: true,
             message:
@@ -1030,9 +1060,25 @@ export const getOrderById = async (req, res) => {
             });
         }
 
+        // Older orders may not have tracking history.
+        const responseOrder = order.toObject();
+
+        if (
+            !responseOrder.trackingHistory ||
+            responseOrder.trackingHistory.length === 0
+        ) {
+            responseOrder.trackingHistory = [{
+                status: responseOrder.status,
+                note: 'Current order status.',
+                updatedAt: responseOrder.updatedAt ||
+                    responseOrder.createdAt,
+                updatedBy: 'SYSTEM'
+            }];
+        }
+
         return res.status(200).json({
             success: true,
-            order
+            order: responseOrder
         });
 
     } catch (error) {
@@ -1054,17 +1100,138 @@ export const updateOrderStatus = async (req, res) => {
 
     let updatedOrder;
     let alreadyCancelled = false;
+    let previousStatus;
+    let statusChangedForEmail = false;
 
     try {
-        const { status } = req.body;
+        const {
+            status,
+            note = '',
+            trackingNumber,
+            courierName,
+            trackingUrl,
+            estimatedDeliveryDate,
+            cancellationReason = ''
+        } = req.body;
 
-        if (!ALLOWED_ORDER_STATUSES.includes(status)) {
+        // Validate status.
+        if (
+            status !== undefined &&
+            !ALLOWED_ORDER_STATUSES.includes(status)
+        ) {
             return res.status(400).json({
                 success: false,
                 message: 'Invalid order status.'
             });
         }
 
+        // Require at least one update.
+        if (
+            status === undefined &&
+            trackingNumber === undefined &&
+            courierName === undefined &&
+            trackingUrl === undefined &&
+            estimatedDeliveryDate === undefined
+        ) {
+            return res.status(400).json({
+                success: false,
+                message:
+                    'Please provide an order status or shipment details.'
+            });
+        }
+
+        if (
+            typeof note !== 'string' ||
+            note.length > 500
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: 'Tracking note cannot exceed 500 characters.'
+            });
+        }
+
+        if (
+            trackingNumber !== undefined &&
+            (
+                typeof trackingNumber !== 'string' ||
+                trackingNumber.length > 100
+            )
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: 'Invalid tracking number.'
+            });
+        }
+
+        if (
+            courierName !== undefined &&
+            (
+                typeof courierName !== 'string' ||
+                courierName.length > 100
+            )
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: 'Invalid courier name.'
+            });
+        }
+
+        if (trackingUrl !== undefined) {
+            if (
+                typeof trackingUrl !== 'string' ||
+                trackingUrl.length > 500
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Invalid tracking URL.'
+                });
+            }
+
+            if (trackingUrl.trim()) {
+                try {
+                    const parsedUrl = new URL(trackingUrl.trim());
+
+                    if (
+                        !['http:', 'https:'].includes(parsedUrl.protocol)
+                    ) {
+                        throw new Error('Invalid URL protocol.');
+                    }
+                } catch {
+                    return res.status(400).json({
+                        success: false,
+                        message:
+                            'Please provide a valid HTTP or HTTPS tracking URL.'
+                    });
+                }
+            }
+        }
+
+        if (
+            estimatedDeliveryDate !== undefined &&
+            estimatedDeliveryDate !== null &&
+            estimatedDeliveryDate !== ''
+        ) {
+            const deliveryDate = new Date(estimatedDeliveryDate);
+
+            if (Number.isNaN(deliveryDate.getTime())) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Invalid estimated delivery date.'
+                });
+            }
+        }
+
+        if (
+            typeof cancellationReason !== 'string' ||
+            cancellationReason.length > 500
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: 'Cancellation reason cannot exceed 500 characters.'
+            });
+        }
+
+        // Update order inside a database transaction.
         await session.withTransaction(async () => {
             const order = await Order.findOne({
                 orderId: req.params.orderId
@@ -1076,8 +1243,10 @@ export const updateOrderStatus = async (req, res) => {
                 throw error;
             }
 
+            const nextStatus = status || order.status;
+
             if (order.status === 'Cancelled') {
-                if (status === 'Cancelled') {
+                if (nextStatus === 'Cancelled') {
                     alreadyCancelled = true;
                     updatedOrder = order;
                     return;
@@ -1091,45 +1260,88 @@ export const updateOrderStatus = async (req, res) => {
                 throw error;
             }
 
-            if (status === 'Cancelled') {
-                // Atomically claim the cancellation
-                const claimedOrder = await Order.findOneAndUpdate(
-                    {
-                        _id: order._id,
-                        status: { $ne: 'Cancelled' }
-                    },
-                    {
-                        $set: {
-                            status: 'Cancelled'
-                        }
-                    },
-                    {
-                        new: true,
-                        session
-                    }
-                );
+            previousStatus = order.status;
 
-                if (!claimedOrder) {
-                    const error = new Error(
-                        'Order status changed. Please refresh and try again.'
-                    );
+            statusChangedForEmail =
+                nextStatus !== previousStatus;
 
-                    error.statusCode = 409;
-                    throw error;
+            // Update optional shipment information.
+            if (trackingNumber !== undefined) {
+                order.trackingNumber = trackingNumber.trim();
+            }
+
+            if (courierName !== undefined) {
+                order.courierName = courierName.trim();
+            }
+
+            if (trackingUrl !== undefined) {
+                order.trackingUrl = trackingUrl.trim();
+            }
+
+            if (estimatedDeliveryDate !== undefined) {
+                order.estimatedDeliveryDate =
+                    estimatedDeliveryDate
+                        ? new Date(estimatedDeliveryDate)
+                        : null;
+            }
+
+            // Update status and tracking history only when changed.
+            if (statusChangedForEmail) {
+                order.status = nextStatus;
+
+                if (nextStatus === 'Cancelled') {
+                    order.cancellation.reason =
+                        cancellationReason.trim();
+
+                    order.cancellation.cancelledBy = 'ADMIN';
+                    order.cancellation.cancelledAt = new Date();
                 }
 
-                await restoreOrderStock(claimedOrder, session);
-
-                updatedOrder = claimedOrder;
-
-            } else {
-                order.status = status;
-
-                await order.save({ session });
-
-                updatedOrder = order;
+                addTrackingEvent(order, {
+                    status: nextStatus,
+                    note: note.trim() ||
+                        (
+                            nextStatus === 'Cancelled'
+                                ? 'Order cancelled by administrator.'
+                                : `Order status updated to ${nextStatus}.`
+                        ),
+                    updatedBy: 'ADMIN'
+                });
             }
+
+            // Save order and history in the transaction.
+            await order.save({ session });
+
+            // Restore stock only when the order is newly cancelled.
+            if (
+                nextStatus === 'Cancelled' &&
+                statusChangedForEmail
+            ) {
+                await restoreOrderStock(order, session);
+            }
+
+            updatedOrder = order;
         });
+
+        // Send customer email only after transaction commits.
+        // Email failure must not affect the order update.
+        if (
+            statusChangedForEmail &&
+            updatedOrder &&
+            !alreadyCancelled
+        ) {
+            try {
+                await orderStatusEmailSend({
+                    order: updatedOrder,
+                    previousStatus
+                });
+            } catch (emailError) {
+                console.error(
+                    'Order status email failed:',
+                    emailError
+                );
+            }
+        }
 
         return res.status(200).json({
             success: true,
@@ -1137,7 +1349,7 @@ export const updateOrderStatus = async (req, res) => {
                 ? 'Order already cancelled. Stock was not restored again.'
                 : status === 'Cancelled'
                     ? 'Order cancelled successfully. Product and packaging stock restored.'
-                    : 'Order status updated successfully.',
+                    : 'Order updated successfully.',
             alreadyCancelled,
             order: updatedOrder
         });
@@ -1157,15 +1369,13 @@ export const updateOrderStatus = async (req, res) => {
     }
 };
 
+
 // =====================================
 // GET REGISTERED CUSTOMERS
 // =====================================
 
-
-
 export const getRegisteredCustomers = async (req, res) => {
     try {
-        // 1. Fetch registered customers
         const customers = await UserDetails.find({
             role: 'CUSTOMER'
         })
@@ -1175,12 +1385,9 @@ export const getRegisteredCustomers = async (req, res) => {
             .sort({ createdAt: -1 })
             .lean();
 
-        // 2. Fetch customer order details and calculate totals
         const customerDetails = await Promise.all(
             customers.map(async (user) => {
-
                 const [latestOrder, orderSummary] = await Promise.all([
-                    // Get latest order customer details
                     Order.findOne({
                         userId: user._id
                     })
@@ -1188,7 +1395,6 @@ export const getRegisteredCustomers = async (req, res) => {
                         .select('customer')
                         .lean(),
 
-                    // Calculate order count and amount by status
                     Order.aggregate([
                         {
                             $match: {
@@ -1198,9 +1404,7 @@ export const getRegisteredCustomers = async (req, res) => {
                         {
                             $group: {
                                 _id: '$status',
-                                totalOrders: {
-                                    $sum: 1
-                                },
+                                totalOrders: { $sum: 1 },
                                 totalAmount: {
                                     $sum: {
                                         $ifNull: ['$totalAmount', 0]
@@ -1211,43 +1415,17 @@ export const getRegisteredCustomers = async (req, res) => {
                     ])
                 ]);
 
-                // 3. Initialize status summary
                 const statusSummary = {
-                    pending: {
-                        orders: 0,
-                        amount: 0
-                    },
-                    confirmed: {
-                        orders: 0,
-                        amount: 0
-                    },
-                    processing: {
-                        orders: 0,
-                        amount: 0
-                    },
-                    shipped: {
-                        orders: 0,
-                        amount: 0
-                    },
-                    outForDelivery: {
-                        orders: 0,
-                        amount: 0
-                    },
-                    delivered: {
-                        orders: 0,
-                        amount: 0
-                    },
-                    cancelled: {
-                        orders: 0,
-                        amount: 0
-                    },
-                    rejected: {
-                        orders: 0,
-                        amount: 0
-                    }
+                    pending: { orders: 0, amount: 0 },
+                    confirmed: { orders: 0, amount: 0 },
+                    processing: { orders: 0, amount: 0 },
+                    shipped: { orders: 0, amount: 0 },
+                    outForDelivery: { orders: 0, amount: 0 },
+                    delivered: { orders: 0, amount: 0 },
+                    cancelled: { orders: 0, amount: 0 },
+                    rejected: { orders: 0, amount: 0 }
                 };
 
-                // 4. Map database status values
                 const statusMap = {
                     Pending: 'pending',
                     Confirmed: 'confirmed',
@@ -1262,9 +1440,7 @@ export const getRegisteredCustomers = async (req, res) => {
                 let totalOrders = 0;
                 let totalAmount = 0;
 
-                // 5. Fill status-wise order details
                 for (const item of orderSummary) {
-
                     const key = statusMap[item._id];
 
                     if (key) {
@@ -1278,7 +1454,6 @@ export const getRegisteredCustomers = async (req, res) => {
                     totalAmount += item.totalAmount;
                 }
 
-                // 6. Return customer details
                 return {
                     _id: user._id,
                     uniqueUserId: user.uniqueUserId,
@@ -1313,7 +1488,6 @@ export const getRegisteredCustomers = async (req, res) => {
             })
         );
 
-        // 7. Calculate overall delivered revenue
         const revenueResult = await Order.aggregate([
             {
                 $match: {
@@ -1328,9 +1502,7 @@ export const getRegisteredCustomers = async (req, res) => {
                             $ifNull: ['$totalAmount', 0]
                         }
                     },
-                    totalDeliveredOrders: {
-                        $sum: 1
-                    }
+                    totalDeliveredOrders: { $sum: 1 }
                 }
             }
         ]);
@@ -1341,7 +1513,6 @@ export const getRegisteredCustomers = async (req, res) => {
         const totalDeliveredOrders =
             revenueResult[0]?.totalDeliveredOrders || 0;
 
-        // 8. Send response
         return res.status(200).json({
             success: true,
             totalRevenue,
@@ -1362,577 +1533,584 @@ export const getRegisteredCustomers = async (req, res) => {
     }
 };
 
-
-
 // =====================================
 // ADMIN REPORTS
 // =====================================
 
-
 export const getAdminReports = async (req, res) => {
-  try {
-    const { from, to } = req.query;
+    try {
+        const { from, to } = req.query;
 
-    // Date filter - India Standard Time (IST)
-    const getISTDateString = (date = new Date()) => {
-      return new Intl.DateTimeFormat('en-CA', {
-        timeZone: 'Asia/Kolkata',
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit'
-      }).format(date);
-    };
+        // Date filter - India Standard Time.
+        const getISTDateString = (date = new Date()) => {
+            return new Intl.DateTimeFormat('en-CA', {
+                timeZone: 'Asia/Kolkata',
+                year: 'numeric',
+                month: '2-digit',
+                day: '2-digit'
+            }).format(date);
+        };
 
-    const parseISTDate = (dateString) => {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateString || '')) {
-        return null;
-      }
-
-      const [year, month, day] = dateString.split('-').map(Number);
-      const checkDate = new Date(Date.UTC(year, month - 1, day));
-
-      if (
-        checkDate.getUTCFullYear() !== year ||
-        checkDate.getUTCMonth() !== month - 1 ||
-        checkDate.getUTCDate() !== day
-      ) {
-        return null;
-      }
-
-      return new Date(
-        Date.UTC(year, month - 1, day) - (330 * 60 * 1000)
-      );
-    };
-
-    const todayIST = getISTDateString();
-    const endDateString = to || todayIST;
-
-    const startDateString = from || (() => {
-      const [year, month, day] = endDateString.split('-').map(Number);
-      const previousDate = new Date(
-        Date.UTC(year, month - 1, day - 29)
-      );
-
-      return [
-        previousDate.getUTCFullYear(),
-        String(previousDate.getUTCMonth() + 1).padStart(2, '0'),
-        String(previousDate.getUTCDate()).padStart(2, '0')
-      ].join('-');
-    })();
-
-    const startDate = parseISTDate(startDateString);
-    const endDate = parseISTDate(endDateString);
-
-    if (!startDate || !endDate || startDate > endDate) {
-      return res.status(400).json({
-        success: false,
-        message: 'Invalid report date range.'
-      });
-    }
-
-    const exclusiveEndDate = new Date(
-      endDate.getTime() + 24 * 60 * 60 * 1000
-    );
-
-    const dateFilter = {
-      createdAt: {
-        $gte: startDate,
-        $lt: exclusiveEndDate
-      }
-    };
-
-    const cancelledFilter = {
-      ...dateFilter,
-      status: { $ne: 'Cancelled' }
-    };
-
-    const LOW_STOCK_THRESHOLD = 5;
-
-    const [
-      orderSummary,
-      statusSummary,
-      dailySales,
-      productSales,
-      paymentSummary,
-      customerOrders,
-      newCustomers,
-      inventoryProducts,
-      financialSummary
-    ] = await Promise.all([
-
-      // 1. Order summary
-      Order.aggregate([
-        { $match: dateFilter },
-        {
-          $group: {
-            _id: null,
-            totalOrders: { $sum: 1 },
-
-            totalRevenue: {
-              $sum: {
-                $cond: [
-                  { $ne: ['$status', 'Cancelled'] },
-                  '$totalAmount',
-                  0
-                ]
-              }
-            },
-
-            deliveredRevenue: {
-              $sum: {
-                $cond: [
-                  { $eq: ['$status', 'Delivered'] },
-                  '$totalAmount',
-                  0
-                ]
-              }
-            },
-
-            cancelledOrders: {
-              $sum: {
-                $cond: [
-                  { $eq: ['$status', 'Cancelled'] },
-                  1,
-                  0
-                ]
-              }
-            },
-
-            averageOrderValue: {
-              $avg: {
-                $cond: [
-                  { $ne: ['$status', 'Cancelled'] },
-                  '$totalAmount',
-                  null
-                ]
-              }
+        const parseISTDate = (dateString) => {
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(dateString || '')) {
+                return null;
             }
-          }
+
+            const [year, month, day] =
+                dateString.split('-').map(Number);
+
+            const checkDate = new Date(
+                Date.UTC(year, month - 1, day)
+            );
+
+            if (
+                checkDate.getUTCFullYear() !== year ||
+                checkDate.getUTCMonth() !== month - 1 ||
+                checkDate.getUTCDate() !== day
+            ) {
+                return null;
+            }
+
+            return new Date(
+                Date.UTC(year, month - 1, day) -
+                (330 * 60 * 1000)
+            );
+        };
+
+        const todayIST = getISTDateString();
+        const endDateString = to || todayIST;
+
+        const startDateString = from || (() => {
+            const [year, month, day] =
+                endDateString.split('-').map(Number);
+
+            const previousDate = new Date(
+                Date.UTC(year, month - 1, day - 29)
+            );
+
+            return [
+                previousDate.getUTCFullYear(),
+                String(previousDate.getUTCMonth() + 1).padStart(2, '0'),
+                String(previousDate.getUTCDate()).padStart(2, '0')
+            ].join('-');
+        })();
+
+        const startDate = parseISTDate(startDateString);
+        const endDate = parseISTDate(endDateString);
+
+        if (
+            !startDate ||
+            !endDate ||
+            startDate > endDate
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: 'Invalid report date range.'
+            });
         }
-      ]),
 
-      // 2. Order status
-      Order.aggregate([
-        { $match: dateFilter },
-        {
-          $group: {
-            _id: '$status',
-            count: { $sum: 1 }
-          }
-        },
-        { $sort: { count: -1 } }
-      ]),
+        const exclusiveEndDate = new Date(
+            endDate.getTime() + 24 * 60 * 60 * 1000
+        );
 
-      // 3. Daily sales - IST
-      Order.aggregate([
-        { $match: cancelledFilter },
-        {
-          $group: {
-            _id: {
-              $dateToString: {
-                format: '%Y-%m-%d',
-                date: '$createdAt',
+        const dateFilter = {
+            createdAt: {
+                $gte: startDate,
+                $lt: exclusiveEndDate
+            }
+        };
+
+        const cancelledFilter = {
+            ...dateFilter,
+            status: { $ne: 'Cancelled' }
+        };
+
+        const [
+            orderSummary,
+            statusSummary,
+            dailySales,
+            productSales,
+            paymentSummary,
+            customerOrders,
+            newCustomers,
+            inventoryProducts,
+            financialSummary
+        ] = await Promise.all([
+
+            // 1. Order summary.
+            Order.aggregate([
+                { $match: dateFilter },
+                {
+                    $group: {
+                        _id: null,
+                        totalOrders: { $sum: 1 },
+
+                        totalRevenue: {
+                            $sum: {
+                                $cond: [
+                                    { $ne: ['$status', 'Cancelled'] },
+                                    '$totalAmount',
+                                    0
+                                ]
+                            }
+                        },
+
+                        deliveredRevenue: {
+                            $sum: {
+                                $cond: [
+                                    { $eq: ['$status', 'Delivered'] },
+                                    '$totalAmount',
+                                    0
+                                ]
+                            }
+                        },
+
+                        cancelledOrders: {
+                            $sum: {
+                                $cond: [
+                                    { $eq: ['$status', 'Cancelled'] },
+                                    1,
+                                    0
+                                ]
+                            }
+                        },
+
+                        averageOrderValue: {
+                            $avg: {
+                                $cond: [
+                                    { $ne: ['$status', 'Cancelled'] },
+                                    '$totalAmount',
+                                    null
+                                ]
+                            }
+                        }
+                    }
+                }
+            ]),
+
+            // 2. Order status.
+            Order.aggregate([
+                { $match: dateFilter },
+                {
+                    $group: {
+                        _id: '$status',
+                        count: { $sum: 1 }
+                    }
+                },
+                { $sort: { count: -1 } }
+            ]),
+
+            // 3. Daily sales - IST.
+            Order.aggregate([
+                { $match: cancelledFilter },
+                {
+                    $group: {
+                        _id: {
+                            $dateToString: {
+                                format: '%Y-%m-%d',
+                                date: '$createdAt',
+                                timezone: 'Asia/Kolkata'
+                            }
+                        },
+                        revenue: { $sum: '$totalAmount' },
+                        orders: { $sum: 1 }
+                    }
+                },
+                { $sort: { _id: 1 } }
+            ]),
+
+            // 4. Product sales.
+            Order.aggregate([
+                { $match: cancelledFilter },
+                { $unwind: '$items' },
+                {
+                    $group: {
+                        _id: {
+                            productId: '$items.productId',
+                            name: '$items.name',
+                            weight: '$items.weight'
+                        },
+                        quantitySold: {
+                            $sum: '$items.quantity'
+                        },
+                        revenue: {
+                            $sum: {
+                                $multiply: [
+                                    '$items.price',
+                                    '$items.quantity'
+                                ]
+                            }
+                        },
+                        originalRevenue: {
+                            $sum: {
+                                $multiply: [
+                                    '$items.oldPrice',
+                                    '$items.quantity'
+                                ]
+                            }
+                        }
+                    }
+                },
+                {
+                    $project: {
+                        _id: 0,
+                        productId: '$_id.productId',
+                        name: '$_id.name',
+                        weight: '$_id.weight',
+                        quantitySold: 1,
+                        revenue: 1,
+                        originalRevenue: 1,
+                        discount: {
+                            $subtract: [
+                                '$originalRevenue',
+                                '$revenue'
+                            ]
+                        }
+                    }
+                },
+                { $sort: { quantitySold: -1 } }
+            ]),
+
+            // 5. Payment summary.
+            Order.aggregate([
+                { $match: cancelledFilter },
+                {
+                    $group: {
+                        _id: '$paymentMethod',
+                        orders: { $sum: 1 },
+                        revenue: { $sum: '$totalAmount' }
+                    }
+                }
+            ]),
+
+            // 6. Customer order analytics.
+            Order.aggregate([
+                { $match: cancelledFilter },
+                {
+                    $group: {
+                        _id: '$userId',
+                        customerName: {
+                            $first: '$customer.name'
+                        },
+                        mobile: {
+                            $first: '$customer.mobile'
+                        },
+                        uniqueUserId: {
+                            $first: '$customer.uniqueUserId'
+                        },
+                        totalOrders: { $sum: 1 },
+                        totalSpent: { $sum: '$totalAmount' }
+                    }
+                },
+                { $sort: { totalSpent: -1 } }
+            ]),
+
+            // 7. New customers.
+            UserDetails.countDocuments({
+                role: 'CUSTOMER',
+                createdAt: dateFilter.createdAt
+            }),
+
+            // 8. Inventory products.
+            Product.find()
+                .select(
+                    'name category weight price oldPrice stock active createdAt'
+                )
+                .lean(),
+
+            // 9. Financial summary.
+            Order.aggregate([
+                { $match: cancelledFilter },
+                {
+                    $group: {
+                        _id: null,
+
+                        productSales: {
+                            $sum: '$subtotal'
+                        },
+
+                        deliveryBaseCharges: {
+                            $sum: '$deliveryBaseCharge'
+                        },
+
+                        deliveryDiscounts: {
+                            $sum: '$deliveryDiscount'
+                        },
+
+                        deliveryCharges: {
+                            $sum: '$deliveryCharge'
+                        },
+
+                        handlingCharges: {
+                            $sum: '$handlingCharge'
+                        },
+
+                        totalRevenue: {
+                            $sum: '$totalAmount'
+                        },
+
+                        totalOrders: {
+                            $sum: 1
+                        }
+                    }
+                }
+            ])
+        ]);
+
+        const summary = orderSummary[0] || {
+            totalOrders: 0,
+            totalRevenue: 0,
+            deliveredRevenue: 0,
+            cancelledOrders: 0,
+            averageOrderValue: 0
+        };
+
+        const topProducts = productSales.slice(0, 5);
+
+        const validProductIds = productSales
+            .map(item => item.productId)
+            .filter(id => mongoose.isValidObjectId(id))
+            .map(id => new mongoose.Types.ObjectId(id));
+
+        const soldProducts = validProductIds.length
+            ? await Product.find({
+                _id: { $in: validProductIds }
+            })
+                .select('name category weight')
+                .lean()
+            : [];
+
+        const productCategoryMap = new Map(
+            soldProducts.map(product => [
+                String(product._id),
+                product.category
+            ])
+        );
+
+        // Category sales.
+        const categoryMap = new Map();
+
+        for (const product of productSales) {
+            const category =
+                productCategoryMap.get(String(product.productId)) ||
+                'Uncategorized';
+
+            const existing = categoryMap.get(category) || {
+                category,
+                quantitySold: 0,
+                revenue: 0,
+                products: 0
+            };
+
+            existing.quantitySold += product.quantitySold;
+            existing.revenue += product.revenue;
+            existing.products += 1;
+
+            categoryMap.set(category, existing);
+        }
+
+        const categorySales = Array.from(
+            categoryMap.values()
+        ).sort((a, b) => b.revenue - a.revenue);
+
+        // Slow-moving products.
+        const soldQuantityMap = new Map(
+            productSales.map(item => [
+                `${item.productId}-${item.weight}`,
+                item.quantitySold
+            ])
+        );
+
+        const slowMovingProducts = inventoryProducts
+            .filter(product => product.active)
+            .map(product => ({
+                productId: String(product._id),
+                name: product.name,
+                category: product.category,
+                weight: product.weight,
+                stock: product.stock,
+                quantitySold:
+                    soldQuantityMap.get(
+                        `${product._id}-${product.weight}`
+                    ) || 0
+            }))
+            .sort((a, b) => a.quantitySold - b.quantitySold)
+            .slice(0, 5);
+
+        // Customer analytics.
+        const totalCustomers = customerOrders.length;
+
+        const repeatCustomers = customerOrders.filter(
+            customer => customer.totalOrders > 1
+        ).length;
+
+        const singleOrderCustomers = customerOrders.filter(
+            customer => customer.totalOrders === 1
+        ).length;
+
+        const topCustomers = customerOrders
+            .slice(0, 5)
+            .map(customer => ({
+                uniqueUserId: customer.uniqueUserId || '',
+                name: customer.customerName || '',
+                mobile: customer.mobile || '',
+                totalOrders: customer.totalOrders,
+                totalSpent: customer.totalSpent
+            }));
+
+        // Inventory analytics.
+        const activeProducts = inventoryProducts.filter(
+            product => product.active
+        );
+
+        const totalStockUnits = activeProducts.reduce(
+            (total, product) =>
+                total + Number(product.stock || 0),
+            0
+        );
+
+        const lowStockProducts = activeProducts.filter(
+            product =>
+                product.stock > 0 &&
+                product.stock <= LOW_STOCK_THRESHOLD
+        );
+
+        const outOfStockProducts = activeProducts.filter(
+            product => product.stock === 0
+        );
+
+        const stockValuation = activeProducts.reduce(
+            (total, product) =>
+                total + product.stock * product.price,
+            0
+        );
+
+        const inventorySummary = {
+            totalProducts: inventoryProducts.length,
+            activeProducts: activeProducts.length,
+            inactiveProducts:
+                inventoryProducts.length - activeProducts.length,
+            totalStockUnits,
+            lowStockCount: lowStockProducts.length,
+            outOfStockCount: outOfStockProducts.length,
+            lowStockThreshold: LOW_STOCK_THRESHOLD,
+            stockValuation
+        };
+
+        const lowStockItems = lowStockProducts.map(product => ({
+            productId: String(product._id),
+            name: product.name,
+            category: product.category,
+            weight: product.weight,
+            stock: product.stock
+        }));
+
+        const outOfStockItems = outOfStockProducts.map(product => ({
+            productId: String(product._id),
+            name: product.name,
+            category: product.category,
+            weight: product.weight
+        }));
+
+        // Financial analytics.
+        const financial = financialSummary[0] || {
+            productSales: 0,
+            deliveryBaseCharges: 0,
+            deliveryDiscounts: 0,
+            deliveryCharges: 0,
+            handlingCharges: 0,
+            totalRevenue: 0,
+            totalOrders: 0
+        };
+
+        return res.status(200).json({
+            success: true,
+            message: 'Reports fetched successfully.',
+
+            filters: {
+                from: startDateString,
+                to: endDateString,
                 timezone: 'Asia/Kolkata'
-              }
             },
-            revenue: { $sum: '$totalAmount' },
-            orders: { $sum: 1 }
-          }
-        },
-        { $sort: { _id: 1 } }
-      ]),
 
-      // 4. Product sales
-      Order.aggregate([
-        { $match: cancelledFilter },
-        { $unwind: '$items' },
-        {
-          $group: {
-            _id: {
-              productId: '$items.productId',
-              name: '$items.name',
-              weight: '$items.weight'
+            summary: {
+                totalOrders: summary.totalOrders || 0,
+                totalRevenue: summary.totalRevenue || 0,
+                deliveredRevenue: summary.deliveredRevenue || 0,
+                cancelledOrders: summary.cancelledOrders || 0,
+                averageOrderValue: Math.round(
+                    summary.averageOrderValue || 0
+                ),
+                totalCustomers
             },
-            quantitySold: {
-              $sum: '$items.quantity'
+
+            statusSummary,
+            dailySales,
+            topProducts,
+            paymentSummary,
+
+            salesAnalytics: {
+                categorySales,
+                totalCategoryRevenue: categorySales.reduce(
+                    (total, item) => total + item.revenue,
+                    0
+                )
             },
-            revenue: {
-              $sum: {
-                $multiply: [
-                  '$items.price',
-                  '$items.quantity'
-                ]
-              }
+
+            productAnalytics: {
+                totalProductsSold: productSales.length,
+                totalQuantitySold: productSales.reduce(
+                    (total, item) => total + item.quantitySold,
+                    0
+                ),
+                topProducts,
+                slowMovingProducts
             },
-            originalRevenue: {
-              $sum: {
-                $multiply: [
-                  '$items.oldPrice',
-                  '$items.quantity'
-                ]
-              }
+
+            customerAnalytics: {
+                totalCustomers,
+                newCustomers,
+                repeatCustomers,
+                singleOrderCustomers,
+                topCustomers
+            },
+
+            inventoryAnalytics: {
+                ...inventorySummary,
+                lowStockProducts: lowStockItems,
+                outOfStockProducts: outOfStockItems
+            },
+
+            financialAnalytics: {
+                productSales: financial.productSales,
+                deliveryBaseCharges: financial.deliveryBaseCharges,
+                deliveryDiscounts: financial.deliveryDiscounts,
+                deliveryCharges: financial.deliveryCharges,
+                handlingCharges: financial.handlingCharges,
+                totalRevenue: financial.totalRevenue,
+                totalOrders: financial.totalOrders,
+                estimatedProfit: null,
+                profitMessage:
+                    'Profit calculation requires product purchase cost.'
             }
-          }
-        },
-        {
-          $project: {
-            _id: 0,
-            productId: '$_id.productId',
-            name: '$_id.name',
-            weight: '$_id.weight',
-            quantitySold: 1,
-            revenue: 1,
-            originalRevenue: 1,
-            discount: {
-              $subtract: [
-                '$originalRevenue',
-                '$revenue'
-              ]
-            }
-          }
-        },
-        { $sort: { quantitySold: -1 } }
-      ]),
+        });
 
-      // 5. Payment summary
-      Order.aggregate([
-        { $match: cancelledFilter },
-        {
-          $group: {
-            _id: '$paymentMethod',
-            orders: { $sum: 1 },
-            revenue: { $sum: '$totalAmount' }
-          }
-        }
-      ]),
+    } catch (error) {
+        console.error('Admin reports error:', error);
 
-      // 6. Customer order analytics
-      Order.aggregate([
-        { $match: cancelledFilter },
-        {
-          $group: {
-            _id: '$userId',
-            customerName: {
-              $first: '$customer.name'
-            },
-            mobile: {
-              $first: '$customer.mobile'
-            },
-            uniqueUserId: {
-              $first: '$customer.uniqueUserId'
-            },
-            totalOrders: { $sum: 1 },
-            totalSpent: { $sum: '$totalAmount' }
-          }
-        },
-        { $sort: { totalSpent: -1 } }
-      ]),
-
-      // 7. New customers
-      UserDetails.countDocuments({
-        role: 'CUSTOMER',
-        createdAt: dateFilter.createdAt
-      }),
-
-      // 8. Inventory products
-      Product.find()
-        .select('name category weight price oldPrice stock active createdAt')
-        .lean(),
-
-      // 9. Financial summary
-      Order.aggregate([
-        { $match: cancelledFilter },
-        {
-          $group: {
-            _id: null,
-
-            productSales: {
-              $sum: '$subtotal'
-            },
-
-            deliveryBaseCharges: {
-              $sum: '$deliveryBaseCharge'
-            },
-
-            deliveryDiscounts: {
-              $sum: '$deliveryDiscount'
-            },
-
-            deliveryCharges: {
-              $sum: '$deliveryCharge'
-            },
-
-            handlingCharges: {
-              $sum: '$handlingCharge'
-            },
-
-            totalRevenue: {
-              $sum: '$totalAmount'
-            },
-
-            totalOrders: {
-              $sum: 1
-            }
-          }
-        }
-      ])
-    ]);
-
-    // Summary
-    const summary = orderSummary[0] || {
-      totalOrders: 0,
-      totalRevenue: 0,
-      deliveredRevenue: 0,
-      cancelledOrders: 0,
-      averageOrderValue: 0
-    };
-
-    // Product analytics
-    const topProducts = productSales.slice(0, 5);
-
-    const validProductIds = productSales
-      .map(item => item.productId)
-      .filter(id => mongoose.isValidObjectId(id))
-      .map(id => new mongoose.Types.ObjectId(id));
-
-    const soldProducts = validProductIds.length
-      ? await Product.find({
-        _id: { $in: validProductIds }
-      })
-        .select('name category weight')
-        .lean()
-      : [];
-
-    const productCategoryMap = new Map(
-      soldProducts.map(product => [
-        String(product._id),
-        product.category
-      ])
-    );
-
-    // Category sales
-    const categoryMap = new Map();
-
-    for (const product of productSales) {
-      const category =
-        productCategoryMap.get(String(product.productId)) ||
-        'Uncategorized';
-
-      const existing = categoryMap.get(category) || {
-        category,
-        quantitySold: 0,
-        revenue: 0,
-        products: 0
-      };
-
-      existing.quantitySold += product.quantitySold;
-      existing.revenue += product.revenue;
-      existing.products += 1;
-
-      categoryMap.set(category, existing);
+        return res.status(500).json({
+            success: false,
+            message: 'Unable to generate reports.'
+        });
     }
-
-    const categorySales = Array.from(
-      categoryMap.values()
-    ).sort((a, b) => b.revenue - a.revenue);
-
-    // Slow-moving products
-    const soldQuantityMap = new Map(
-      productSales.map(item => [
-        `${item.productId}-${item.weight}`,
-        item.quantitySold
-      ])
-    );
-
-    const slowMovingProducts = inventoryProducts
-      .filter(product => product.active)
-      .map(product => ({
-        productId: String(product._id),
-        name: product.name,
-        category: product.category,
-        weight: product.weight,
-        stock: product.stock,
-        quantitySold:
-          soldQuantityMap.get(
-            `${product._id}-${product.weight}`
-          ) || 0
-      }))
-      .sort((a, b) => a.quantitySold - b.quantitySold)
-      .slice(0, 5);
-
-    // Customer analytics
-    const totalCustomers = customerOrders.length;
-
-    const repeatCustomers = customerOrders.filter(
-      customer => customer.totalOrders > 1
-    ).length;
-
-    const singleOrderCustomers = customerOrders.filter(
-      customer => customer.totalOrders === 1
-    ).length;
-
-    const topCustomers = customerOrders
-      .slice(0, 5)
-      .map(customer => ({
-        uniqueUserId: customer.uniqueUserId || '',
-        name: customer.customerName || '',
-        mobile: customer.mobile || '',
-        totalOrders: customer.totalOrders,
-        totalSpent: customer.totalSpent
-      }));
-
-    // Inventory analytics
-    const activeProducts = inventoryProducts.filter(
-      product => product.active
-    );
-
-    const totalStockUnits = activeProducts.reduce(
-      (total, product) => total + product.stock,
-      0
-    );
-
-    const lowStockProducts = activeProducts.filter(
-      product =>
-        product.stock > 0 &&
-        product.stock <= LOW_STOCK_THRESHOLD
-    );
-
-    const outOfStockProducts = activeProducts.filter(
-      product => product.stock === 0
-    );
-
-    const stockValuation = activeProducts.reduce(
-      (total, product) =>
-        total + product.stock * product.price,
-      0
-    );
-
-    const inventorySummary = {
-      totalProducts: inventoryProducts.length,
-      activeProducts: activeProducts.length,
-      inactiveProducts:
-        inventoryProducts.length - activeProducts.length,
-      totalStockUnits,
-      lowStockCount: lowStockProducts.length,
-      outOfStockCount: outOfStockProducts.length,
-      lowStockThreshold: LOW_STOCK_THRESHOLD,
-      stockValuation
-    };
-
-    const lowStockItems = lowStockProducts.map(product => ({
-      productId: String(product._id),
-      name: product.name,
-      category: product.category,
-      weight: product.weight,
-      stock: product.stock
-    }));
-
-    const outOfStockItems = outOfStockProducts.map(product => ({
-      productId: String(product._id),
-      name: product.name,
-      category: product.category,
-      weight: product.weight
-    }));
-
-    // Financial analytics
-    const financial = financialSummary[0] || {
-      productSales: 0,
-      deliveryBaseCharges: 0,
-      deliveryDiscounts: 0,
-      deliveryCharges: 0,
-      handlingCharges: 0,
-      totalRevenue: 0,
-      totalOrders: 0
-    };
-
-    // Final response
-    return res.status(200).json({
-      success: true,
-      message: 'Reports fetched successfully.',
-
-      filters: {
-        from: startDateString,
-        to: endDateString,
-        timezone: 'Asia/Kolkata'
-      },
-
-      summary: {
-        totalOrders: summary.totalOrders || 0,
-        totalRevenue: summary.totalRevenue || 0,
-        deliveredRevenue: summary.deliveredRevenue || 0,
-        cancelledOrders: summary.cancelledOrders || 0,
-        averageOrderValue: Math.round(
-          summary.averageOrderValue || 0
-        ),
-        totalCustomers
-      },
-
-      statusSummary,
-      dailySales,
-      topProducts,
-      paymentSummary,
-
-      salesAnalytics: {
-        categorySales,
-        totalCategoryRevenue: categorySales.reduce(
-          (total, item) => total + item.revenue,
-          0
-        )
-      },
-
-      productAnalytics: {
-        totalProductsSold: productSales.length,
-        totalQuantitySold: productSales.reduce(
-          (total, item) => total + item.quantitySold,
-          0
-        ),
-        topProducts,
-        slowMovingProducts
-      },
-
-      customerAnalytics: {
-        totalCustomers,
-        newCustomers,
-        repeatCustomers,
-        singleOrderCustomers,
-        topCustomers
-      },
-
-      inventoryAnalytics: {
-        ...inventorySummary,
-        lowStockProducts: lowStockItems,
-        outOfStockProducts: outOfStockItems
-      },
-
-      financialAnalytics: {
-        productSales: financial.productSales,
-        deliveryBaseCharges: financial.deliveryBaseCharges,
-        deliveryDiscounts: financial.deliveryDiscounts,
-        deliveryCharges: financial.deliveryCharges,
-        handlingCharges: financial.handlingCharges,
-        totalRevenue: financial.totalRevenue,
-        totalOrders: financial.totalOrders,
-        estimatedProfit: null,
-        profitMessage:
-          'Profit calculation requires product purchase cost.'
-      }
-    });
-
-  } catch (error) {
-    console.error('Admin reports error:', error);
-
-    return res.status(500).json({
-      success: false,
-      message: 'Unable to generate reports.'
-    });
-  }
 };
 
+// =====================================
+// ADMIN: GET ALL-TIME PRODUCT STOCK SUMMARY
+// =====================================
 
-// Admin: Get all-time product inventory stock summary
 export const getAdminStockSummary = async (req, res) => {
     try {
-        // Get active products directly from inventory
         const products = await Product.find({
             active: true
         })
@@ -1940,7 +2118,6 @@ export const getAdminStockSummary = async (req, res) => {
             .sort({ name: 1, weight: 1 })
             .lean();
 
-        // Get all non-cancelled orders
         const orders = await Order.find({
             status: { $ne: 'Cancelled' }
         })
@@ -1949,7 +2126,6 @@ export const getAdminStockSummary = async (req, res) => {
             )
             .lean();
 
-        // Calculate sold quantity
         const soldMap = new Map();
 
         for (const order of orders) {
@@ -1975,7 +2151,6 @@ export const getAdminStockSummary = async (req, res) => {
             }
         }
 
-        // Build summary from inventory products
         const summary = products.map(product => {
             const productId = String(product._id);
 
@@ -2006,3 +2181,5 @@ export const getAdminStockSummary = async (req, res) => {
         });
     }
 };
+
+

@@ -1,0 +1,38 @@
+
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>New Order Notification</title>
+</head>
+<body style="margin:0;padding:24px;background:#f7f5ed;font-family:Arial,sans-serif;">
+    <div style="max-width:600px;margin:auto;background:#ffffff;border-radius:12px;overflow:hidden;">
+        <div style="background:#173b2b;color:#ffffff;padding:24px;text-align:center;">
+            <h1 style="margin:0;color:#e8c77a;">RATASREE NUTRIX</h1>
+            <p style="margin:8px 0 0;">NEW ORDER RECEIVED</p>
+        </div>
+
+        <div style="padding:24px;color:#333333;">
+            <h2 style="color:#173b2b;">A new customer order has been placed!</h2>
+
+            <p><strong>Order ID:</strong> {{orderId}}</p>
+            <p><strong>Customer:</strong> {{name}}</p>
+            <p><strong>Email:</strong> {{email}}</p>
+            <p><strong>Phone:</strong> {{phone}}</p>
+            <p><strong>Payment Method:</strong> {{paymentMethod}}</p>
+            <p><strong>Order Status:</strong> {{status}}</p>
+
+            <hr style="border:0;border-top:1px solid #eeeeee;margin:20px 0;">
+
+            <h3>Order Items</h3>
+            {{items}}
+
+            <h2 style="color:#173b2b;">Total: {{totalAmount}}</h2>
+        </div>
+
+        <div style="background:#173b2b;color:#ffffff;text-align:center;padding:16px;">
+            RATASREE NUTRIX – Admin Notification
+        </div>
+    </div>
+</body>
+</html>

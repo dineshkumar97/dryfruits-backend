@@ -33,6 +33,7 @@ app.use(helmet());
 
 const allowedOrigins = [
   "http://localhost:4200",
+  "http://127.0.0.1:4300", 
   "https://main.d278yotn95mf53.amplifyapp.com",
   "https://ratasreenutrix.com",
   "https://www.ratasreenutrix.com"
@@ -55,8 +56,6 @@ app.use(
     credentials: true
   })
 );
-console.log("CORS CONFIG LOADED:", allowedOrigins);
-
 // =====================================================
 // BODY PARSER
 // =====================================================
@@ -213,10 +212,6 @@ if (process.env.NODE_ENV !== "production") {
         () => {
           console.log(
             `Local server running: http://localhost:${PORT}`
-          );
-
-          console.log(
-            `Socket.IO running: http://localhost:${PORT}`
           );
         }
       );
