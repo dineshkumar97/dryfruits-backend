@@ -1,100 +1,102 @@
 
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Order Confirmation - RATASREE NUTRIX</title>
 </head>
 
-<body style="margin:0;padding:0;background-color:#f7f5ed;font-family:Arial,Helvetica,sans-serif;color:#26352c;">
+<body style="margin:0;padding:0;background-color:#f7f5ed;font-family:Arial,Helvetica,sans-serif;color:#333;">
 
-    <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#f7f5ed;padding:30px 12px;">
+    <table width="100%" cellpadding="0" cellspacing="0" border="0"
+        style="background-color:#f7f5ed;padding:30px 12px;">
+
         <tr>
             <td align="center">
 
-                <table width="100%" cellpadding="0" cellspacing="0" border="0"
-                    style="max-width:620px;background-color:#ffffff;border-radius:14px;overflow:hidden;">
+                <table width="600" cellpadding="0" cellspacing="0" border="0"
+                    style="max-width:600px;width:100%;background:#ffffff;border-radius:12px;overflow:hidden;">
 
-                    <!-- Header -->
+                    <!-- Brand Header -->
                     <tr>
-                        <td align="center" style="background-color:#173b2b;padding:35px 20px;">
-                            <h1 style="margin:0;color:#e8c77a;font-size:30px;letter-spacing:4px;">
-                                RATASREE
+                        <td align="center" style="background-color:#173b2b;padding:30px 20px;">
+
+                            <h1 style="margin:0;color:#e8c77a;font-size:27px;letter-spacing:2px;">
+                                RATASREE NUTRIX
                             </h1>
-                            <p style="margin:8px 0 0;color:#ffffff;font-size:11px;letter-spacing:3px;">
+
+                            <p style="margin:8px 0 0;color:#ffffff;font-size:12px;letter-spacing:3px;">
                                 PREMIUM DRY FRUITS
                             </p>
-                            <div style="width:55px;height:2px;background-color:#e8c77a;margin:20px auto 0;"></div>
+
                         </td>
                     </tr>
 
-                    <!-- Main Message -->
+                    <!-- Main Content -->
                     <tr>
-                        <td align="center" style="padding:35px 25px 15px;">
-                            <h2 style="margin:0 0 12px;color:#173b2b;font-size:25px;">
+                        <td style="padding:35px 30px 20px;">
+
+                            <h2 style="margin:0 0 18px;color:#173b2b;font-size:25px;text-align:center;">
                                 Thank You for Your Order!
                             </h2>
-                            <p style="margin:0;color:#68736b;font-size:15px;line-height:24px;">
+
+                            <p style="font-size:15px;line-height:1.7;margin:0 0 12px;">
                                 Hello <strong>{{name}}</strong>,
                             </p>
-                            <p style="margin:12px 0 0;color:#68736b;font-size:14px;line-height:24px;">
+
+                            <p style="font-size:15px;line-height:1.7;margin:0 0 25px;">
                                 Your order has been successfully placed.
                                 We're preparing your premium selection with care.
                             </p>
-                        </td>
-                    </tr>
 
-                    <!-- Order Details -->
-                    <tr>
-                        <td style="padding:20px 25px;">
-                            <table width="100%" cellpadding="0" cellspacing="0"
-                                style="background-color:#f7f5ed;border-radius:10px;padding:18px;">
+                            <!-- Order Details -->
+                            <h3 style="color:#173b2b;font-size:18px;border-bottom:2px solid #e8c77a;padding-bottom:10px;">
+                                Order Details
+                            </h3>
+
+                            <table width="100%" cellpadding="10" cellspacing="0"
+                                style="font-size:14px;border-collapse:collapse;">
+
                                 <tr>
-                                    <td style="padding:6px 0;color:#777;font-size:13px;">
+                                    <td style="color:#666;border-bottom:1px solid #eee;">
                                         Order ID
                                     </td>
-                                    <td align="right" style="padding:6px 0;color:#173b2b;font-size:13px;font-weight:bold;">
+                                    <td align="right" style="font-weight:bold;border-bottom:1px solid #eee;">
                                         {{orderId}}
                                     </td>
                                 </tr>
+
                                 <tr>
-                                    <td style="padding:6px 0;color:#777;font-size:13px;">
-                                        Order Date
-                                    </td>
-                                    <td align="right" style="padding:6px 0;color:#173b2b;font-size:13px;">
-                                        {{orderDate}}
-                                    </td>
-                                </tr>
-                                <tr>
-                                    <td style="padding:6px 0;color:#777;font-size:13px;">
-                                        Payment Method
-                                    </td>
-                                    <td align="right" style="padding:6px 0;color:#173b2b;font-size:13px;">
-                                        {{paymentMethod}}
-                                    </td>
-                                </tr>
-                                <tr>
-                                    <td style="padding:6px 0;color:#777;font-size:13px;">
+                                    <td style="color:#666;border-bottom:1px solid #eee;">
                                         Order Status
                                     </td>
-                                    <td align="right" style="padding:6px 0;color:#173b2b;font-size:13px;font-weight:bold;">
+                                    <td align="right"
+                                        style="font-weight:bold;color:#218838;border-bottom:1px solid #eee;">
                                         {{status}}
                                     </td>
                                 </tr>
-                            </table>
-                        </td>
-                    </tr>
 
-                    <!-- Items -->
-                    <tr>
-                        <td style="padding:10px 25px 5px;">
-                            <h3 style="margin:0 0 15px;color:#173b2b;font-size:17px;">
+                                <tr>
+                                    <td style="color:#666;border-bottom:1px solid #eee;">
+                                        Order Date
+                                    </td>
+                                    <td align="right" style="font-weight:bold;border-bottom:1px solid #eee;">
+                                        {{orderDate}}
+                                    </td>
+                                </tr>
+
+                            </table>
+
+                            <!-- Order Items -->
+                            <h3 style="color:#173b2b;font-size:18px;margin-top:30px;border-bottom:2px solid #e8c77a;padding-bottom:10px;">
                                 Your Order Items
                             </h3>
 
-                            <table width="100%" cellpadding="0" cellspacing="0" border="0"
-                                style="border-collapse:collapse;">
+                            <table width="100%" cellpadding="0" cellspacing="0"
+                                style="font-size:14px;border-collapse:collapse;">
+
                                 <thead>
                                     <tr style="background-color:#173b2b;color:#ffffff;">
                                         <th align="left" style="padding:12px 10px;font-size:12px;">Product</th>
@@ -102,69 +104,101 @@
                                         <th align="right" style="padding:12px 10px;font-size:12px;">Amount</th>
                                     </tr>
                                 </thead>
+
                                 <tbody>
                                     {{items}}
                                 </tbody>
-                            </table>
-                        </td>
-                    </tr>
 
-                    <!-- Price Summary -->
-                    <tr>
-                        <td style="padding:20px 25px 25px;">
-                            <table width="100%" cellpadding="0" cellspacing="0" border="0">
+                            </table>
+
+                            <!-- Payment Details -->
+                            <h3 style="color:#173b2b;font-size:18px;margin-top:30px;border-bottom:2px solid #e8c77a;padding-bottom:10px;">
+                                Payment Details
+                            </h3>
+
+                            <table width="100%" cellpadding="10" cellspacing="0"
+                                style="font-size:14px;border-collapse:collapse;">
+
                                 <tr>
-                                    <td style="padding:7px 0;color:#68736b;font-size:13px;">
+                                    <td style="color:#666;border-bottom:1px solid #eee;">
+                                        Payment Method
+                                    </td>
+                                    <td align="right" style="font-weight:bold;border-bottom:1px solid #eee;">
+                                        {{paymentMethod}}
+                                    </td>
+                                </tr>
+
+                                <tr>
+                                    <td style="color:#666;border-bottom:1px solid #eee;">
                                         Subtotal
                                     </td>
-                                    <td align="right" style="padding:7px 0;color:#26352c;font-size:13px;">
+                                    <td align="right" style="border-bottom:1px solid #eee;">
                                         {{subtotal}}
                                     </td>
                                 </tr>
+
                                 <tr>
-                                    <td style="padding:7px 0;color:#68736b;font-size:13px;">
+                                    <td style="color:#666;border-bottom:1px solid #eee;">
                                         Delivery Charge
                                     </td>
-                                    <td align="right" style="padding:7px 0;color:#26352c;font-size:13px;">
+                                    <td align="right" style="border-bottom:1px solid #eee;">
                                         {{deliveryCharge}}
                                     </td>
                                 </tr>
+
                                 <tr>
-                                    <td style="padding:7px 0;color:#68736b;font-size:13px;">
+                                    <td style="color:#666;border-bottom:1px solid #eee;">
                                         Handling Charge
                                     </td>
-                                    <td align="right" style="padding:7px 0;color:#26352c;font-size:13px;">
+                                    <td align="right" style="border-bottom:1px solid #eee;">
                                         {{handlingCharge}}
                                     </td>
                                 </tr>
+
                                 <tr>
-                                    <td colspan="2" style="padding-top:12px;border-top:1px solid #e5e5e5;"></td>
-                                </tr>
-                                <tr>
-                                    <td style="padding:5px 0;color:#173b2b;font-size:17px;font-weight:bold;">
+                                    <td style="font-size:16px;font-weight:bold;color:#173b2b;">
                                         Total Amount
                                     </td>
-                                    <td align="right" style="padding:5px 0;color:#173b2b;font-size:19px;font-weight:bold;">
+                                    <td align="right" style="font-size:18px;font-weight:bold;color:#173b2b;">
                                         {{totalAmount}}
                                     </td>
                                 </tr>
+
                             </table>
+
+                            <!-- Thank You -->
+                            <div style="text-align:center;margin-top:35px;padding:22px;background-color:#f7f5ed;border-radius:8px;">
+
+                                <p style="margin:0 0 12px;font-size:16px;color:#173b2b;font-weight:bold;">
+                                    Thank you for shopping with us!
+                                </p>
+
+                                <p style="margin:0;font-size:14px;color:#666;line-height:1.6;">
+                                    We appreciate your trust in RATASREE NUTRIX.
+                                    Enjoy our premium quality dry fruits!
+                                </p>
+
+                            </div>
+
                         </td>
                     </tr>
 
-                    <!-- Footer Message -->
+                    <!-- Footer -->
                     <tr>
-                        <td align="center" style="background-color:#173b2b;padding:28px 20px;">
-                            <p style="margin:0 0 10px;color:#e8c77a;font-size:16px;font-weight:bold;">
-                                Thank You for Choosing RATASREE NUTRIX
+                        <td align="center" style="background-color:#173b2b;padding:22px 15px;">
+
+                            <p style="margin:0;color:#e8c77a;font-size:13px;font-weight:bold;">
+                                RATASREE NUTRIX
                             </p>
-                            <p style="margin:0;color:#ffffff;font-size:12px;line-height:21px;">
-                                Quality You Can Taste. Freshness You Can Trust.
+
+                            <p style="margin:7px 0 0;color:#ffffff;font-size:12px;">
+                                Premium Quality. Trusted Goodness.
                             </p>
-                            <p style="margin:18px 0 0;color:#d8dfd9;font-size:11px;line-height:18px;">
-                                This is an automated order confirmation email.<br>
-                                Please do not reply directly to this email.
+
+                            <p style="margin:12px 0 0;color:#cccccc;font-size:11px;">
+                                This is an automated order confirmation email.
                             </p>
+
                         </td>
                     </tr>
 
@@ -172,6 +206,7 @@
 
             </td>
         </tr>
+
     </table>
 
 </body>

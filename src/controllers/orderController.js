@@ -6,8 +6,7 @@ import mongoose from 'mongoose';
 import Product from '../models/Product.js';
 import PackagingBatch from '../models/PackagingBatch.js';
 import StoreSettings from '../models/StoreSettings.js';
-import { orderEmailSend } from '../services/orderEmailSend.js';
-import { orderStatusEmailSend } from '../services/orderStatusEmailSend.js';
+import { orderEmailSend ,orderStatusEmailSend} from '../services/emailService.js';
 // =====================================
 // CONSTANTS
 // =====================================
